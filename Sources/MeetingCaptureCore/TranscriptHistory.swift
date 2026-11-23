@@ -24,7 +24,7 @@ enum TranscriptHistory {
         let slots = suffixes.map { dir.appendingPathComponent(base.lastPathComponent + $0) }
         // Written whole under a name of its own first, so a full disk leaves no half transcript that
         // looks like a kept one.
-        let temporary = dir.appendingPathComponent(".\(base.lastPathComponent).\(UUID().uuidString).tmp")
+        let temporary = dir.appendingPathComponent(".\(UUID().uuidString).tmp")
         defer { try? fm.removeItem(at: temporary) }
         try old.write(to: temporary, options: .withoutOverwriting)
         // A transcript the user made private stays private in its copy.

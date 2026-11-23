@@ -116,27 +116,38 @@ enum SpeechPhrases {
     }
 
     /// Where a phrase is cut: three times the quiet level, so steady noise isn't speech, but no more
-    /// than a tenth of the loud one. A track with no quiet to measure is nearly all speech, and a
-    /// threshold read from its speech would drop words.
+    /// than a tenth of the loud one.
     ///
     /// Tried on one call and invented noise. Too low only costs time and lets noise through as phrases.
     static func threshold(for levels: [Float]) -> Float {
-        guard let (quiet, loud) = span(of: levels) else { return 0 }
-        return max(softThreshold(for: levels), min(quiet * 3, loud * 0.1))
+        guard let span = span(of: levels) else { return 0 }
+        return max(softThreshold(for: levels), min(span.quiet * 3, span.loud * 0.1))
     }
 
-    /// Under this nothing is looked for: not quite twice the quiet level.
+    /// Under this nothing is looked for: not quite twice the noise floor, if the track has one. In
+    /// dense talk the quiet tenth is speech too, and then it's a tenth of the loud level, because a
+    /// threshold read from speech would drop a softer speaker.
     static func softThreshold(for levels: [Float]) -> Float {
-        guard let (quiet, loud) = span(of: levels) else { return 0 }
-        return max(0.0005, quiet < loud * 0.15 ? quiet * 1.8 : loud * 0.1)
+        guard let span = span(of: levels) else { return 0 }
+        return max(0.0005, span.hasFloor ? span.quiet * 1.8 : span.loud * 0.1)
     }
 
-    /// The level a tenth of the track is under, and its third-loudest 0.1 s: one short word is enough
-    /// for that, and a click is too short.
-    private static func span(of levels: [Float]) -> (quiet: Float, loud: Float)? {
+    private struct Span {
+        let quiet: Float
+        let loud: Float
+        let hasFloor: Bool
+    }
+
+    private static func span(of levels: [Float]) -> Span? {
         guard !levels.isEmpty else { return nil }
         let sorted = levels.sorted()
-        let loudHops = min(3, max(1, sorted.count / 5))
-        return (sorted[sorted.count / 10], sorted[sorted.count - loudHops])
+        func share(_ share: Int) -> Float { sorted[min(sorted.count - 1, sorted.count * share / 100)] }
+        let quiet = share(10)
+        // The loudest hundredth, which one bump can't set. A track with less speech than that shows
+        // it only in its third-loudest 0.1 s, which a click is too short for.
+        let peak = sorted[sorted.count - min(3, max(1, sorted.count / 5))]
+        let loud = share(99) > quiet * 3 ? min(peak, share(99)) : peak
+        // Noise stays near one level, so much of the track lies just above the quiet tenth. Speech varies.
+        return Span(quiet: quiet, loud: loud, hasFloor: quiet < loud * 0.15 && share(25) < quiet * 1.5)
     }
 }

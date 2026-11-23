@@ -115,6 +115,10 @@ enum AudioArchive {
 /// Splits a two-track recording into mono files, one per track, for transcription.
 enum AudioTracks {
 
+    /// What `soundsLikeNoise` and the notes call the tracks.
+    static let micName = "mic"
+    static let systemName = "system audio"
+
     struct Split {
         /// Nil if the file has no mic track, or the track is silent.
         let mic: URL?
@@ -225,8 +229,8 @@ enum AudioTracks {
         return Split(
             mic: peaks[0] >= silencePeak ? micURL : nil,
             system: peaks[1] >= silencePeak ? systemURL : nil,
-            soundsLikeNoise: (noise[0] && peaks[0] >= silencePeak ? ["mic"] : [])
-                + (noise[1] && peaks[1] >= silencePeak ? ["system audio"] : []))
+            soundsLikeNoise: (noise[0] && peaks[0] >= silencePeak ? [micName] : [])
+                + (noise[1] && peaks[1] >= silencePeak ? [systemName] : []))
     }
 }
 

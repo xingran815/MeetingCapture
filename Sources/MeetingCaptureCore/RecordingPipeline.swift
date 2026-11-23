@@ -361,8 +361,8 @@ struct RecordingPipeline {
         let heardMic = mic == nil ? nil : await transcriber.detectLanguage(path: mic!.path)
         let heardSystem = system == nil ? nil : await transcriber.detectLanguage(path: system!.path)
         // What noise was heard as says nothing about the call, so it isn't lent to anyone.
-        let usableMic = noise.contains("mic") ? nil : heardMic
-        let usableSystem = noise.contains("system") ? nil : heardSystem
+        let usableMic = noise.contains(AudioTracks.micName) ? nil : heardMic
+        let usableSystem = noise.contains(AudioTracks.systemName) ? nil : heardSystem
         var choice = SpeechLanguage.choose(mic: usableMic, system: usableSystem, earlier: known)
         known.add(mic: usableMic, system: usableSystem)
         if choice.mic.source == .none, let heardMic { choice.mic = .init(code: heardMic.code, source: .unsure) }
@@ -389,8 +389,10 @@ struct RecordingPipeline {
             let guess = heard.map { "best guess \($0.code), \(percent)% sure" } ?? "no guess"
             let reason =
                 chosen.source == .borrowed ? "\(used), as elsewhere in this recording" : "\(used), the likeliest"
+            let isNoise = noise.contains(track == "mic" ? AudioTracks.micName : AudioTracks.systemName)
+            let why = isNoise ? "can't be told, because it sounds like noise" : "wasn't clear (\(guess))"
             notes.append(
-                "the language of \(name) wasn't clear (\(guess)), so it was transcribed as \(reason). "
+                "the language of \(name) \(why), so it was transcribed as \(reason). "
                     + "If that's wrong, transcribe again in the right language.")
         }
         return (choice.mic, choice.system, notes)

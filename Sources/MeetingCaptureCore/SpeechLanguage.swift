@@ -109,9 +109,9 @@ public struct SpeechPin: Equatable, Sendable {
     }
 
     /// Cantonese came with large-v3. An older model reads its code as the end of the text and
-    /// transcribes nothing (M10 deep review).
+    /// transcribes nothing (M10 deep review). An English-only model ignores the choice.
     public func unknown(to model: String) -> String? {
-        codes.contains("yue") && !model.contains("large-v3") ? "yue" : nil
+        codes.contains("yue") && !model.contains("large-v3") && !model.contains(".en") ? "yue" : nil
     }
 
     public struct UnknownLanguage: Error, LocalizedError {

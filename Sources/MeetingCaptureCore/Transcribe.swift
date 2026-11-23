@@ -172,6 +172,7 @@ final class Transcriber {
             try Task.checkCancellation()
             var candidates: [Candidate] = []
             let offset = Double(phrase.range.lowerBound) / Double(WhisperKit.sampleRate)
+            let end = Double(phrase.range.upperBound) / Double(WhisperKit.sampleRate)
             for language in languages {
                 var options = decodingOptions(language: language)
                 // WhisperKit skips this much at the end, 1 s by default, and a phrase can be shorter.
@@ -184,17 +185,14 @@ final class Transcriber {
                 ).flatMap(\.segments)
                 candidates.append(
                     Candidate(
-                        segments: decoded.map { Self.segment($0, offset: offset) },
+                        segments: Self.clip(decoded.map { Self.segment($0, offset: offset) }, to: end),
                         logprobs: decoded.flatMap { segment in
                             zip(segment.tokens, segment.tokenLogProbs).compactMap { token, probability in
                                 token < firstSpecial ? probability[token].map(Double.init) : nil
                             }
                         }))
             }
-            if let best = Self.best(of: candidates) {
-                segments += Self.clip(
-                    best.segments, to: Double(phrase.range.upperBound) / Double(WhisperKit.sampleRate))
-            }
+            if let best = Self.best(of: candidates) { segments += best.segments }
             phraseProgress.advance()
         }
         return segments
@@ -231,7 +229,8 @@ final class Transcriber {
     /// Only bracketed, starred or musical remarks, or no letter or digit at all.
     static func isMarker(_ text: String) -> Bool {
         let rest = text.replacingOccurrences(
-            of: #"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|♪[^♪]*♪?"#, with: "", options: .regularExpression)
+            of: #"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|♪[^♪]*♪?|（[^）]*）|【[^】]*】|［[^］]*］"#, with: "",
+            options: .regularExpression)
         return !rest.contains { $0.isLetter || $0.isNumber }
     }
 
