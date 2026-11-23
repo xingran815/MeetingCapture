@@ -34,7 +34,7 @@ One real recording (4 minutes, two languages), read against the audio's content 
 |---|---|---|
 | Small (B− / C−) | loops without the guard; weak words | usable, some invented lines; 74 s |
 | Medium (B+ / B−) | loops without the guard; translates the second language | not run |
-| **Large v3 Turbo, 626 MB (A− / B)** | loops without the guard; with it, loses stretches or bends one language | **best: no loops, both languages kept; 169 s as built** |
+| **Large v3 Turbo, 626 MB (A− / B)** | loops without the guard; with it, loses stretches or bends one language | **best: no loops, both languages kept; 163 s as built** |
 | Large v3 Turbo, full 1.6 GB | no better than the 626 MB one | not run |
 | Large v3, 947 MB (A− / B) | translates and invents | worse than Turbo, 214 s |
 | Turbo or v3 with a prompt naming both languages | drops stretches, wrong times | rejected |
