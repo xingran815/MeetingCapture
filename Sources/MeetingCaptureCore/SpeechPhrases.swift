@@ -125,11 +125,11 @@ enum SpeechPhrases {
     }
 
     /// Under this nothing is looked for: not quite twice the noise floor, if the track has one. In
-    /// dense talk the quiet tenth is speech too, and then it's a tenth of the loud level, because a
-    /// threshold read from speech would drop a softer speaker.
+    /// dense talk the quiet tenth may be speech too, and then it's at most a tenth of the loud level,
+    /// because a threshold read from speech would drop a softer speaker.
     static func softThreshold(for levels: [Float]) -> Float {
         guard let span = span(of: levels) else { return 0 }
-        return max(0.0005, span.hasFloor ? span.quiet * 1.8 : span.loud * 0.1)
+        return max(0.0005, span.hasFloor ? span.quiet * 1.8 : min(span.quiet * 1.8, span.loud * 0.1))
     }
 
     private struct Span {
