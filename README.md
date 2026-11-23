@@ -215,6 +215,7 @@ unless `--output` names another, and retention doesn't cover it there. For a rec
 | `<base>_clean.m4a` | The same, with the speaker echo taken off your mic track, for listening |
 | `<part>_mic_before.wav`, `<part>_mic_after.wav` | Only with `--aec-debug-audio` (or the Settings switch): your mic before and after echo removal, uncompressed, to compare by ear. Listed with the recording, so retention and Move to Trash remove them too |
 | `<base>.txt` | The transcript: `[hh:mm:ss] You: …`, `Speaker 1: …` |
+| `<base>.previous-1.txt` … `-9` | Transcripts that a re-run replaced |
 | `<yyyyMMdd_HHmmss>_<topic>.html` | The report: one page, works offline, light and dark, searchable transcript |
 | `<base>.md`, `<base>.report.json` | The same report as Markdown and as data |
 | `<base>.edits.json`, `<base>.notes.md` | Your title, edits and notes. A re-run never overwrites them |
@@ -271,7 +272,10 @@ or `--no-redact`.
 `.mcmeta.json` lists are deleted, and never audio without a transcript.
 Transcripts and reports are kept.
 
-The tool doesn't log keys, tokens or transcript text. See
+**Log:** `~/Library/Logs/MeetingCapture/meetingcapture.log` (Help › Show Log in
+Finder, or **Settings → o**) says which model and language each run used, how
+sure the language was, how long it took and what failed. It never holds keys,
+tokens, transcript text, titles or paths, and stays on this Mac. See
 [SECURITY.md](SECURITY.md).
 
 ---
@@ -284,6 +288,8 @@ The tool doesn't log keys, tokens or transcript text. See
 | No microphone prompt | macOS denied it quietly; turn it on under Privacy & Security → Microphone |
 | `No display found` | ScreenCaptureKit needs a display; it doesn't work over SSH or headless |
 | The meeting app isn't detected | Run `meetingcapture --list`. Use **Settings → s Audio source → All system audio** or `--all-audio` |
+| The transcript is in the wrong language, or translated | Set the language: **Settings → g** or Settings › General, or Transcribe Again In for one recording. For two languages in one call, choose both (`--language de,tr`); Large v3 Turbo does this best and it takes about twice as long |
+| The transcript repeats the same line | The speech model looped. Transcribe again with another model, such as Large v3 Turbo; the earlier transcript is kept |
 | The transcript has only `You` lines | The call ran in an app that isn't on the list while Chrome or Safari was open, so only the browser was recorded. Use **All system audio** or `--all-audio` for that app |
 | "No subscription CLI is ready" | `claude` or `codex` isn't on `PATH` or isn't logged in. Run Test CLI connection |
 | A CLI is refused as "API billing" | It's logged in with an API key, not a subscription. Log in with your account, or set `allowCLIAPIBilling` in `config.json` |

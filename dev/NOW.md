@@ -1,5 +1,7 @@
 # Now
-Updated: 2026-11-23 · **M9 merged without its 👤 check: the "Transcribe this meeting?" prompt (issue 28, PR 35).** The user chose to merge first and try it on a real call later (D-109). Issue 28 stays open until then. Report: `dev/evidence/2026-11-21-m9-report.md`. Decisions D-108, D-109.
+Updated: 2026-11-23 · **M10 (transcripts: log, languages, repeat guard, history) is built on `m10-transcription`, stacked on PR 35's branch at the user's word (D-114).** Spec: `docs/specs/09-transcription.md`. Decisions D-110 to D-114. Not merged; its 👤 check is reading a re-transcript of the lesson recording with the installed app (Settings: Large v3 Turbo, both languages). M9's check below is still open too.
+
+**M9, still open:** merged without its 👤 check: the "Transcribe this meeting?" prompt (issue 28, PR 35).** The user chose to merge first and try it on a real call later (D-109). Issue 28 stays open until then. Report: `dev/evidence/2026-11-21-m9-report.md`. Decisions D-108, D-109.
 
 **Next step:** the user's real-call check. Install with `scripts/build-app.sh --install`, then: (1) start a call in a listed app; the panel shows after about 3 s (10 s in a browser, after macOS's Automation question); (2) Record, then hang up: "Call ended. Stop?" stops after 30 s; (3) start another call, Not This One: the menu bar shows `?` with Record This Call until the call ends. Passing it: tick the spec's 👤 line, set PLAN's M9 row to done, close issue 28. A problem: fix it on a new branch from `main`. No new milestone starts before that, unless the user says so.
 
