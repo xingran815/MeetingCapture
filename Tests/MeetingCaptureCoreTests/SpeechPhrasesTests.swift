@@ -349,8 +349,66 @@ private func assertNear(_ a: Int, _ b: Int, within accuracy: Int, file: StaticSt
     XCTAssertLessThanOrEqual(abs(a - b), accuracy, "\(a) vs \(b)", file: file, line: line)
 }
 
+private struct SeededForReview: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+        return state
+    }
+}
+
 /// The M10 reviews' findings about cutting a track into phrases.
 class SpeechPhrasesReviewBase: SpeechPhrasesBase {
+
+    /// Dense talk at amplitude about 0.12 with about a tenth of its hops at `dip`, 20 s of a quieter
+    /// speaker at 0.03 in the middle, and optionally one 0.5 s burst of 0.5 near the end.
+    func denseTalkWithQuietSpeaker(seconds: Double, dip: Float, burst: Bool, seed: UInt64) -> (
+        audio: [Float], quiet: Range<Int>
+    ) {
+        var rng = SeededForReview(state: seed)
+        let hops = Int(seconds * 10)
+        var audio = [Float](repeating: 0, count: hops * hop)
+        let quietFrom = hops / 2
+        let quietTo = quietFrom + 200
+        for h in 0..<hops {
+            let amp: Float
+            if (quietFrom..<quietTo).contains(h) {
+                amp = 0.03 * Float.random(in: 0.9...1.1, using: &rng)
+            } else if Int.random(in: 0..<10, using: &rng) == 0 {
+                amp = dip
+            } else {
+                amp = 0.12 * Float.random(in: 0.85...1.15, using: &rng)
+            }
+            for i in 0..<hop {
+                let n = h * hop + i
+                audio[n] =
+                    amp * sin(2 * .pi * 300 * Float(n) / Float(rate)) + Float.random(in: -0.0005...0.0005, using: &rng)
+            }
+        }
+        if burst {
+            let at = (hops - 100) * hop
+            for i in 0..<(hop * 5) { audio[at + i] = 0.5 * sin(2 * .pi * 500 * Float(i) / Float(rate)) }
+        }
+        return (audio, (quietFrom * hop)..<(quietTo * hop))
+    }
+
+    func checkQuietSpeakerInDenseTalk(seconds: Double) {
+        // M10 deep re-check N2: a floor read from dense talk's dips dropped the quieter speaker.
+        for dip: Float in [0.01, 0.02, 0.03] {
+            var coverage: [Double] = []
+            for burst in [false, true] {
+                let made = denseTalkWithQuietSpeaker(seconds: seconds, dip: dip, burst: burst, seed: 5)
+                let found = phraseRanges(made.audio)
+                assertWellFormed(found, count: made.audio.count)
+                let flags = covered(found, count: made.audio.count)
+                let seconds = Double(made.quiet.filter { flags[$0] }.count) / Double(rate)
+                coverage.append(seconds)
+                XCTAssertGreaterThanOrEqual(seconds, 18, "dip \(dip), burst \(burst): \(seconds) of 20 s covered")
+            }
+            XCTAssertEqual(
+                coverage[0], coverage[1], accuracy: 1, "dip \(dip): a burst changed the coverage \(coverage)")
+        }
+    }
 
     func checkNoiseWithShortSpeech(seconds: Double) {
         // M10 deep review M5: 0.002 noise with 5 s of speech in a long recording found no pause.
@@ -438,6 +496,10 @@ final class SpeechPhrasesReviewTests: SpeechPhrasesReviewBase {
         }
     }
 
+    func testM10ReCheckN2AQuieterSpeakerInDenseTalkIsCoveredWithAndWithoutABurst() {
+        checkQuietSpeakerInDenseTalk(seconds: 120)
+    }
+
     func testM6SteadyNoiseAloneNeverCrashes() {
         for noise: Float in [0.0005, 0.002, 0.01, 0.05] {
             let audio = track(30, [], noise: noise)
@@ -478,6 +540,10 @@ final class SpeechPhrasesReviewTests: SpeechPhrasesReviewBase {
 }
 
 final class SpeechPhrasesReviewSlowTests: SpeechPhrasesReviewBase {
+    func testM10ReCheckN2QuieterSpeakerIn600SecondsOfDenseTalk() {
+        checkQuietSpeakerInDenseTalk(seconds: 600)
+    }
+
     func testM5LightNoiseWithFiveSecondsOfSpeechIn600Seconds() {
         checkNoiseWithShortSpeech(seconds: 600)
     }

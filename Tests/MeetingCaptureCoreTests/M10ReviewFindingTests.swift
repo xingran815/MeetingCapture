@@ -69,6 +69,31 @@ final class M10TranscriberReviewTests: XCTestCase {
         }
     }
 
+    func testM10ReCheckFullWidthBracketsAreMarkers() {
+        for marker in ["（音楽）", "【拍手】", "［Musik］", "（a）【b】［c］", "[Music] （x）"] {
+            XCTAssertTrue(Transcriber.isMarker(marker), marker)
+        }
+        for words in ["（注）本文", "【見出し】内容です", "［1］ text"] { XCTAssertFalse(Transcriber.isMarker(words), words) }
+    }
+
+    func testM10ReCheckACandidateClippedToNothingCannotWin() {
+        // Segments gone but logprobs left: it has no text, so a worse candidate with words beats it.
+        let clipped = Transcriber.Candidate(segments: [], logprobs: [-0.01, -0.01])
+        let words = candidate("Guten Tag", [-3])
+        XCTAssertEqual(text(Transcriber.best(of: [clipped, words])), "Guten Tag")
+        XCTAssertNil(Transcriber.best(of: [clipped]))
+        let blank = candidate("   ", [-0.01])
+        XCTAssertEqual(text(Transcriber.best(of: [blank, words])), "Guten Tag")
+    }
+
+    func testM10ReCheckN1AnEnglishOnlyModelIgnoresCantonese() {
+        let yue = SpeechPin("yue")
+        XCTAssertNil(yue.unknown(to: "openai_whisper-small.en"))
+        XCTAssertNil(yue.unknown(to: "openai_whisper-base.en"))
+        XCTAssertEqual(yue.unknown(to: "openai_whisper-small"), "yue")
+        XCTAssertEqual(yue.unknown(to: "openai_whisper-medium"), "yue")
+    }
+
     // MARK: Deep M1
 
     func testM1CantoneseIsUnknownToSmallAndMediumAndKnownToLargeV3() {
@@ -199,6 +224,26 @@ final class M10ReviewFindingTests: AudioTestCase {
         XCTAssertEqual(t.languages["system:2"], .some(nil))
     }
 
+    func testM10ReCheckM4ANoiseSystemTracksLanguageIsNotLentToTheMicNorCarried() async throws {
+        let noisy = url("m.wav")
+        try TestAudio.writeWAV(at: noisy, seconds: 8, mic: TestAudio.micTone, system: hiss)
+        let later = try wav("m_part2.wav", seconds: 2, mic: true)
+        let t = LanguageTranscriber()
+        t.heard = { track, path in
+            if path.contains("_part2") { return nil }
+            return track == "system" ? self.guess("de", 0.9) : self.guess("en", 0.3)
+        }
+        let result = try await pipeline(t).transcribe(parts: [noisy, later])
+        XCTAssertTrue(result.hasDoubtfulTrack, "\(result.notes)")
+        XCTAssertEqual(t.languages["mic:1"], .some("en"), "not German from the noise")
+        XCTAssertEqual(t.languages["mic:2"], .some(nil), "German from noise isn't carried to part 2")
+        XCTAssertEqual(t.languages["system:2"], .some(nil))
+        let side = try XCTUnwrap(
+            result.notes.first { $0.contains("the language of the other side") }, "\(result.notes)")
+        XCTAssertTrue(side.contains("sounds like noise"), side)
+        XCTAssertFalse(side.contains("best guess"), side)
+    }
+
     func testM4ALoneNoiseTrackStillGetsItsOwnGuessMarkedUnsure() async throws {
         let part = url("m.wav")
         try TestAudio.writeWAV(at: part, seconds: 8, mic: hiss, system: nil)
@@ -207,7 +252,7 @@ final class M10ReviewFindingTests: AudioTestCase {
         let result = try await pipeline(t).transcribe(parts: [part])
         XCTAssertEqual(t.languages["mic:1"], .some("en"))
         XCTAssertTrue(
-            result.notes.contains { $0.contains("wasn't clear") && $0.contains("your mic") }, "\(result.notes)")
+            result.notes.contains { $0.contains("sounds like noise") && $0.contains("your mic") }, "\(result.notes)")
     }
 
     // MARK: Lows
@@ -286,6 +331,17 @@ final class M10ReviewFindingTests: AudioTestCase {
         ])
         let text = try String(contentsOf: url("logs2/" + RunLog.fileName), encoding: .utf8)
         XCTAssertTrue(text.contains("\"source\":\"wav\""), text)
+    }
+
+    func testM10ReCheckA230CharacterBaseNameStillKeepsItsTranscript() throws {
+        let long = String(repeating: "a", count: 230)
+        let longBase = url(long)
+        try write(long + ".txt", "[00:00:01] You: old\n")
+        let kept = try XCTUnwrap(try TranscriptHistory.keep(base: longBase, replacedBy: "new\n"))
+        XCTAssertEqual(kept.lastPathComponent, long + ".previous-1.txt")
+        XCTAssertEqual(try String(contentsOf: kept, encoding: .utf8), "[00:00:01] You: old\n")
+        let left = try names()
+        XCTAssertFalse(left.contains { $0.hasSuffix(".tmp") }, "\(left)")
     }
 
     func testSecurityANewRecordingNamedLikeAKeptTranscriptIsRefused() {
