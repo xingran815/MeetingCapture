@@ -288,7 +288,7 @@ tokens, transcript text, titles or paths, and stays on this Mac. See
 | No microphone prompt | macOS denied it quietly; turn it on under Privacy & Security → Microphone |
 | `No display found` | ScreenCaptureKit needs a display; it doesn't work over SSH or headless |
 | The meeting app isn't detected | Run `meetingcapture --list`. Use **Settings → s Audio source → All system audio** or `--all-audio` |
-| The transcript is in the wrong language, or translated | Set the language: **Settings → g** or Settings › General, or Transcribe Again In for one recording. For two languages in one call, choose both (`--language de,tr`); Large v3 Turbo does this best and it takes about twice as long |
+| The transcript is in the wrong language, or translated | Set the language: **Settings → g** or Settings › General, or Transcribe Again In for one recording. For two languages in one call, choose both (`--language de,tr`); Large v3 Turbo did best in our one test, and it takes about twice as long |
 | The transcript repeats the same line | The speech model looped. Transcribe again with another model, such as Large v3 Turbo; the earlier transcript is kept |
 | The transcript has only `You` lines | The call ran in an app that isn't on the list while Chrome or Safari was open, so only the browser was recorded. Use **All system audio** or `--all-audio` for that app |
 | "No subscription CLI is ready" | `claude` or `codex` isn't on `PATH` or isn't logged in. Run Test CLI connection |
