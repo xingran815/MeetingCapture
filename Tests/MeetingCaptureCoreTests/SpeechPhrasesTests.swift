@@ -392,6 +392,29 @@ class SpeechPhrasesReviewBase: SpeechPhrasesBase {
         return (audio, (quietFrom * hop)..<(quietTo * hop))
     }
 
+    /// M10 deep re-check P1: a lecturer at 0.25 talking 8 s with a pause of `pause` s, `cycles` times
+    /// over 0.01 noise, then a soft asker at 0.022 for 5 s. Pauses are over a tenth of the track, so
+    /// the quiet level is the noise, but a quarter of the track is still speech, so the old floor
+    /// rule (a tenth of the loud level, 0.0177 here) sat above the asker (about 0.017) and dropped them.
+    func checkAskerAfterLecture(cycles: Int, pause: Double) {
+        var bursts: [Burst] = []
+        var at = 0.0
+        for _ in 0..<cycles {
+            bursts.append(Burst(from: at, to: at + 8, amp: 0.25))
+            at += 8 + pause
+        }
+        bursts.append(Burst(from: at, to: at + 5, amp: 0.022))
+        let audio = track(at + 5, bursts, noise: 0.01, seed: 11)
+        let talk = Double(cycles) * 8
+        XCTAssertGreaterThan(talk / (at + 5), 0.75, "the layout must stay mostly talk")
+        let found = phraseRanges(audio)
+        assertWellFormed(found, count: audio.count)
+        let flags = covered(found, count: audio.count)
+        let asker = sample(at)..<min(sample(at + 5), audio.count)
+        let missing = asker.filter { !flags[$0] }.count
+        XCTAssertEqual(missing, 0, "pause \(pause) s: \(Double(missing) / Double(rate)) s of the asker's 5 s left out")
+    }
+
     func checkQuietSpeakerInDenseTalk(seconds: Double) {
         // M10 deep re-check N2: a floor read from dense talk's dips dropped the quieter speaker.
         for dip: Float in [0.01, 0.02, 0.03] {
@@ -500,6 +523,10 @@ final class SpeechPhrasesReviewTests: SpeechPhrasesReviewBase {
         checkQuietSpeakerInDenseTalk(seconds: 120)
     }
 
+    func testM10ReCheckP1ASoftAskerAfterALongLectureIsCoveredShortVersion() {
+        for pause in [1.0, 1.5, 2.0] { checkAskerAfterLecture(cycles: 12, pause: pause) }
+    }
+
     func testM6SteadyNoiseAloneNeverCrashes() {
         for noise: Float in [0.0005, 0.002, 0.01, 0.05] {
             let audio = track(30, [], noise: noise)
@@ -540,6 +567,10 @@ final class SpeechPhrasesReviewTests: SpeechPhrasesReviewBase {
 }
 
 final class SpeechPhrasesReviewSlowTests: SpeechPhrasesReviewBase {
+    func testM10ReCheckP1ASoftAskerAfterThirtyLectureCycles() {
+        for pause in [1.0, 1.5, 2.0] { checkAskerAfterLecture(cycles: 30, pause: pause) }
+    }
+
     func testM10ReCheckN2QuieterSpeakerIn600SecondsOfDenseTalk() {
         checkQuietSpeakerInDenseTalk(seconds: 600)
     }
