@@ -141,7 +141,7 @@ public enum WhisperModelCatalog {
             id: "openai_whisper-medium", title: "Medium, multilingual", blurb: "slower, more accurate", approxMB: 1400),
         .init(
             id: "openai_whisper-large-v3-v20240930_626MB", title: "Large v3 Turbo, multilingual",
-            blurb: "best for two languages", approxMB: 630),
+            blurb: "multilingual, best in our one test", approxMB: 630),
     ]
 
     /// A model id is safe to pass on: the listed ones, or a custom one of plain characters.
@@ -509,7 +509,9 @@ public final class MeetingProcessor {
             "job.start",
             [
                 "job": .token(kind), "recording": RunLog.recording(base), "model": .token(config.whisperModel),
-                "pinned": .token((languages ?? config.speechPin)?.codes.joined(separator: "-") ?? "none"),
+                "pinned": .token(
+                    config.whisperModel.contains(".en")
+                        ? "en" : (languages ?? config.speechPin)?.codes.joined(separator: "-") ?? "none"),
                 "echo_removal": .flag(config.aecEnabled), "route": .token(config.llmRoute.rawValue),
                 "redaction": .flag(config.redactionEnabled), "pid": .int(Int(getpid())),
             ])

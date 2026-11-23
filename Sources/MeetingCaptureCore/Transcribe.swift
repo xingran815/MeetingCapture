@@ -37,6 +37,7 @@ final class Transcriber {
         userInfo: [NSLocalizedDescriptionKey: "Transcriber.load() was not called"])
 
     func load() async throws {
+        if let code = pin?.unknown(to: modelName) { throw SpeechPin.UnknownLanguage(code: code, model: modelName) }
         let t0 = Date()
         print("🧠  Loading model \(modelName)… (first run may download ~ hundreds of MB)")
         let config = WhisperKitConfig(
@@ -166,37 +167,72 @@ final class Transcriber {
         phraseProgress.start(total: phrases.count)
         defer { phraseProgress.stop() }
         var segments: [Segment] = []
+        let firstSpecial = pipe.tokenizer?.specialTokens.specialTokenBegin ?? 50257
         for phrase in phrases {
             try Task.checkCancellation()
-            var best: (score: Double, segments: [Segment])?
+            var candidates: [Candidate] = []
+            let offset = Double(phrase.range.lowerBound) / Double(WhisperKit.sampleRate)
             for language in languages {
                 var options = decodingOptions(language: language)
-                // WhisperKit skips the last second of what it's given, and a phrase can be shorter.
-                options.windowClipTime = 0
+                // WhisperKit skips this much at the end, 1 s by default, and a phrase can be shorter.
+                // What's after the speech is skipped, or it's decoded again as a window of its own
+                // and comes back as an invented line.
+                options.windowClipTime =
+                    Float(phrase.range.upperBound - phrase.speechEnd) / Float(WhisperKit.sampleRate)
                 let decoded = try await pipe.transcribe(
-                    audioArray: Array(samples[phrase]), decodeOptions: options
+                    audioArray: Array(samples[phrase.range]), decodeOptions: options
                 ).flatMap(\.segments)
-                guard let score = Self.sureness(decoded.map { (Double($0.avgLogprob), $0.tokens.count) }) else {
-                    continue
-                }
-                // The first language wins a tie.
-                if best == nil || score > best!.score {
-                    let offset = Double(phrase.lowerBound) / Double(WhisperKit.sampleRate)
-                    best = (score, decoded.map { Self.segment($0, offset: offset) })
-                }
+                candidates.append(
+                    Candidate(
+                        segments: decoded.map { Self.segment($0, offset: offset) },
+                        logprobs: decoded.flatMap { segment in
+                            zip(segment.tokens, segment.tokenLogProbs).compactMap { token, probability in
+                                token < firstSpecial ? probability[token].map(Double.init) : nil
+                            }
+                        }))
             }
-            let end = Double(phrase.upperBound) / Double(WhisperKit.sampleRate)
-            if let best { segments += Self.clip(best.segments, to: end) }
+            if let best = Self.best(of: candidates) {
+                segments += Self.clip(
+                    best.segments, to: Double(phrase.range.upperBound) / Double(WhisperKit.sampleRate))
+            }
             phraseProgress.advance()
         }
         return segments
     }
 
-    /// The mean log probability over all tokens, or nil for nothing decoded.
-    static func sureness(_ segments: [(logprob: Double, tokens: Int)]) -> Double? {
-        let tokens = segments.reduce(0) { $0 + $1.tokens }
-        guard tokens > 0 else { return nil }
-        return segments.reduce(0) { $0 + $1.logprob * Double($1.tokens) } / Double(tokens)
+    /// One phrase as one language heard it.
+    struct Candidate {
+        let segments: [Segment]
+        /// Of the words' tokens only. WhisperKit's `avgLogprob` counts the prompt and the end as
+        /// certain, so it favours short answers and scores an empty one best of all (M10 deep review).
+        let logprobs: [Double]
+    }
+
+    /// The candidate the model is surest of. One with words beats one with only a marker such as
+    /// `[Speaking German]`, however sure, and an empty one never counts. The first wins a tie.
+    static func best(of candidates: [Candidate]) -> Candidate? {
+        func score(_ candidate: Candidate) -> Double {
+            let mean = candidate.logprobs.reduce(0, +) / Double(candidate.logprobs.count)
+            return mean.isFinite ? mean : -.infinity
+        }
+        let filled = candidates.filter { !Self.text($0).isEmpty }
+        let spoken = filled.filter { !isMarker(Self.text($0)) }
+        var best: Candidate?
+        for candidate in spoken.isEmpty ? filled : spoken where best.map({ score(candidate) > score($0) }) ?? true {
+            best = candidate
+        }
+        return best
+    }
+
+    private static func text(_ candidate: Candidate) -> String {
+        candidate.segments.map { cleanSegmentText($0.text) }.filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    /// Only bracketed, starred or musical remarks, or no letter or digit at all.
+    static func isMarker(_ text: String) -> Bool {
+        let rest = text.replacingOccurrences(
+            of: #"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|♪[^♪]*♪?"#, with: "", options: .regularExpression)
+        return !rest.contains { $0.isLetter || $0.isNumber }
     }
 
     /// Whisper hears a phrase padded to 30 s, and sometimes writes something in the padding.

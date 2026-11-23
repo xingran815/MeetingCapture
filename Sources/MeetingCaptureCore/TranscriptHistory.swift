@@ -19,13 +19,42 @@ enum TranscriptHistory {
         let fm = FileManager.default
         guard fm.fileExists(atPath: current.path) else { return nil }
         let old = try Data(contentsOf: current)
-        guard !old.isEmpty, old != Data(new.utf8) else { return nil }
+        guard !isBlank(String(decoding: old, as: UTF8.self)), old != Data(new.utf8) else { return nil }
         let dir = base.deletingLastPathComponent()
         let slots = suffixes.map { dir.appendingPathComponent(base.lastPathComponent + $0) }
-        // Not `fileExists`, which follows a link and calls a dangling one free.
-        let free = slots.first { (try? fm.attributesOfItem(atPath: $0.path)) == nil }
-        let slot = free ?? slots[slots.count - 1]
-        try old.write(to: slot, options: free == nil ? .atomic : .withoutOverwriting)
-        return slot
+        // Written whole under a name of its own first, so a full disk leaves no half transcript that
+        // looks like a kept one.
+        let temporary = dir.appendingPathComponent(".\(base.lastPathComponent).\(UUID().uuidString).tmp")
+        defer { try? fm.removeItem(at: temporary) }
+        try old.write(to: temporary, options: .withoutOverwriting)
+        // A transcript the user made private stays private in its copy.
+        if let mode = try? fm.attributesOfItem(atPath: current.path)[.posixPermissions] {
+            try? fm.setAttributes([.posixPermissions: mode], ofItemAtPath: temporary.path)
+        }
+        // Refuses a slot that's taken, even by a dangling link or by another process just now.
+        for slot in slots {
+            if renamex_np(temporary.path, slot.path, UInt32(RENAME_EXCL)) == 0 { return slot }
+            // A disk that can't rename that way (some network and USB ones) says so instead of EEXIST.
+            let refused = errno
+            var info = stat()
+            if refused != EEXIST, lstat(slot.path, &info) != 0, rename(temporary.path, slot.path) == 0 { return slot }
+        }
+        let last = slots[slots.count - 1]
+        guard rename(temporary.path, last.path) == 0 else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: last.path])
+        }
+        return last
+    }
+
+    struct NoWords: Error, LocalizedError {
+        var errorDescription: String? { "No words were found, so the earlier transcript was left as it is." }
+    }
+
+    static func isBlank(_ text: String) -> Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    static func hasWords(base: URL) -> Bool {
+        (try? String(contentsOf: base.appendingPathExtension("txt"), encoding: .utf8)).map { !isBlank($0) } ?? false
     }
 }

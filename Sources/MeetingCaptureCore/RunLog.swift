@@ -104,8 +104,11 @@ public struct RunLog: Sendable {
         guard fd >= 0 else { return }
         defer { close(fd) }
         guard flock(fd, LOCK_EX) == 0 else { return }
-        _ = line.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
         var info = stat()
+        let before = fstat(fd, &info) == 0 ? info.st_size : -1
+        let written = line.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        // A full disk takes part of a line, and the next one would run into it.
+        if written != line.count, before >= 0 { ftruncate(fd, before) }
         if fstat(fd, &info) == 0, info.st_size > off_t(limit) {
             // Only if the name is still this file: another process may have turned it over already.
             var named = stat()

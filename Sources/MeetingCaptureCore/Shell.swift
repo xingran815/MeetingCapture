@@ -712,7 +712,11 @@ final class Shell {
             return [
                 .separator("── Capture & transcription ──────────"),
                 MenuItem(key: "1", label: "Whisper model           [\(c.whisperModel)]"),
-                MenuItem(key: "g", label: "Speech language         [\(c.speechPin?.text ?? "detect")]"),
+                MenuItem(
+                    key: "g",
+                    label:
+                        "Speech language         [\(c.whisperModel.contains(".en") ? "English only" : c.speechPin?.text ?? "detect")]"
+                ),
                 MenuItem(key: "2", label: "Safety cap (minutes)    [\(c.defaultDurationMinutes)]"),
                 MenuItem(key: "3", label: "Output directory        [\(c.outputDirectory)]"),
                 MenuItem(key: "4", label: "Auto-transcribe         [\(c.autoTranscribe ? "on" : "off")]"),
@@ -1130,12 +1134,6 @@ final class Shell {
     private func promptWhisperLanguageIfNeeded() {
         guard !config.whisperModel.contains(".en") else {
             print("\(config.whisperModel) only knows English.")
-            // Switching back to an .en model — clear any stale language pin.
-            if config.whisperLanguage != nil || config.whisperSecondLanguage != nil {
-                config.whisperLanguage = nil
-                config.whisperSecondLanguage = nil
-                persistConfig()
-            }
             return
         }
         let cur = config.speechPin?.text ?? "auto-detect"
@@ -1147,6 +1145,10 @@ final class Shell {
         let pin = SpeechPin(parsing: trimmed)
         guard trimmed.isEmpty || pin != nil else {
             print("❌  Whisper doesn't know \"\(trimmed)\". Give one language code, or two with a comma.")
+            return
+        }
+        if let code = pin?.unknown(to: config.whisperModel) {
+            print("❌  \(SpeechPin.UnknownLanguage(code: code, model: config.whisperModel).localizedDescription)")
             return
         }
         config.whisperLanguage = pin?.main

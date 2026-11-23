@@ -459,7 +459,8 @@ final class AppModel {
 
     func showLog() {
         let folder = RunLog.defaultFolder
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(
+            at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         NSWorkspace.shared.open(folder)
     }
 

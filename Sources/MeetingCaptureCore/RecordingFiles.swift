@@ -5,7 +5,7 @@ import Foundation
 // Each part may already be an M4A, because they're archived one at a time.
 enum RecordingFiles {
 
-    private static let audioExtensions: Set<String> = ["wav", "m4a"]
+    static let audioExtensions: Set<String> = ["wav", "m4a"]
 
     /// Every part of the recording this file belongs to, in order. Given any part,
     /// or a file with no parts, this returns the whole set. If a part exists as both
@@ -70,6 +70,13 @@ enum RecordingFiles {
         // retention and Move to Trash would never reach its own audio (M8 security review).
         if let suffix = derivedSuffixes.first(where: { stem.hasSuffix($0) && stem.count > $0.count }) {
             return "a name ending in \(suffix) is kept for files made from a recording. Choose another name."
+        }
+        // `standup.previous-1`'s transcript would be `standup`'s kept one, which Move to Trash and
+        // a full history take (M10 security review).
+        if let suffix = TranscriptHistory.suffixes.map({ ($0 as NSString).deletingPathExtension })
+            .first(where: { stem.lowercased().hasSuffix($0) })
+        {
+            return "a name ending in \(suffix) is kept for earlier transcripts. Choose another name."
         }
         let names = (try? FileManager.default.contentsOfDirectory(atPath: base.deletingLastPathComponent().path)) ?? []
         // Compared without case, because the default Mac disk treats `A.wav` and `a.wav`

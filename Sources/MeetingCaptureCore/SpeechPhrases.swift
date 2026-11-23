@@ -13,31 +13,79 @@ enum SpeechPhrases {
     /// A phrase without a pause is cut at this length, at the quietest place in its last seconds.
     static let longest = 12.0
     private static let searchBack = 3.0
-    /// Shorter than this is a click, not a word.
-    private static let shortest = 0.3
+    /// Shorter than this is a click, unless it's loud: "ja" and "evet" can be 0.2 s.
+    private static let shortestHops = 3
+    private static let shortestLoudHops = 2
+    private static let loudFactor: Float = 3
+    /// A soft stretch has to last longer, or noise passes for it.
+    private static let shortestSoftHops = 6
+    /// Left around a loud phrase when looking for soft ones, so their edges can't overlap.
+    private static let roomHops = 5
     /// Kept around a phrase, because a word starts and ends more quietly than it sounds.
     private static let leadIn = 0.2
     private static let leadOut = 0.3
 
-    /// Sample ranges holding speech, in order and not overlapping. Empty when the track is silent.
-    static func find(in samples: [Float], rate: Int) -> [Range<Int>] {
+    struct Phrase: Equatable {
+        /// The samples to transcribe, with a little room around the speech.
+        let range: Range<Int>
+        /// Where the speech in them ends.
+        let speechEnd: Int
+    }
+
+    /// The phrases, in order and not overlapping. Empty when the track is silent.
+    static func find(in samples: [Float], rate: Int) -> [Phrase] {
         let step = Int(hop * Double(rate))
         guard step > 0, samples.count >= step else { return [] }
         let levels = stride(from: 0, through: samples.count - step, by: step).map { start in
             (samples[start..<(start + step)].reduce(Float(0)) { $0 + $1 * $1 } / Float(step)).squareRoot()
         }
         let threshold = threshold(for: levels)
+        let soft = softThreshold(for: levels)
+        var found = cuts(in: levels, 0..<levels.count, over: threshold).filter { piece in
+            // The end of a cut phrase may be short, but it's the tail of real speech.
+            let isLoud = piece.range.contains { levels[$0] > threshold * loudFactor }
+            return piece.cutStart || piece.range.count >= (isLoud ? shortestLoudHops : shortestHops)
+        }
+        if soft < threshold {
+            // A soft speaker beside a loud one, in the gaps. One threshold can't do both: low enough for
+            // this, it joins the loud phrases through the noise between them, and words are lost.
+            let edges = [0] + found.flatMap { [$0.range.lowerBound, $0.range.upperBound] } + [levels.count]
+            for index in stride(from: 0, to: edges.count, by: 2) {
+                let from = edges[index] + (index == 0 ? 0 : roomHops)
+                let to = edges[index + 1] - (index + 2 == edges.count ? 0 : roomHops)
+                guard from < to else { continue }
+                found += cuts(in: levels, from..<to, over: soft).filter {
+                    $0.cutStart || $0.range.count >= shortestSoftHops
+                }
+            }
+            found.sort { $0.range.lowerBound < $1.range.lowerBound }
+        }
+
+        var phrases: [Phrase] = []
+        for (range, cutStart, cutEnd) in found {
+            let from = range.lowerBound * step - (cutStart ? 0 : Int(leadIn * Double(rate)))
+            let speechEnd = range.upperBound * step
+            let to = speechEnd + (cutEnd ? 0 : Int(leadOut * Double(rate)))
+            let lower = max(from, phrases.last?.range.upperBound ?? 0)
+            let upper = min(to, samples.count)
+            if lower < upper { phrases.append(Phrase(range: lower..<upper, speechEnd: min(speechEnd, upper))) }
+        }
+        return phrases
+    }
+
+    /// Stretches over a level, in hops, and whether each end is a forced cut rather than a pause.
+    private static func cuts(
+        in levels: [Float], _ hops: Range<Int>, over threshold: Float
+    ) -> [(range: Range<Int>, cutStart: Bool, cutEnd: Bool)] {
         let pauseHops = Int((pause / hop).rounded())
         let longestHops = Int((longest / hop).rounded())
         let searchHops = Int((searchBack / hop).rounded())
-
-        // In hops: the range, and whether each end is a forced cut rather than a pause.
         var found: [(range: Range<Int>, cutStart: Bool, cutEnd: Bool)] = []
         var start: Int?
         var lastLoud = 0
         var startIsCut = false
-        for (index, level) in levels.enumerated() {
-            if level > threshold {
+        for index in hops {
+            if levels[index] > threshold {
                 if start == nil {
                     start = index
                     startIsCut = false
@@ -64,29 +112,31 @@ enum SpeechPhrases {
             }
         }
         if let begin = start, lastLoud + 1 > begin { found.append((begin..<(lastLoud + 1), startIsCut, false)) }
-
-        var phrases: [Range<Int>] = []
-        for (range, cutStart, cutEnd) in found {
-            // The end of a cut phrase may be short, but it's the tail of real speech.
-            guard cutStart || Double(range.count) * hop >= shortest - 1e-9 else { continue }
-            let from = range.lowerBound * step - (cutStart ? 0 : Int(leadIn * Double(rate)))
-            let to = range.upperBound * step + (cutEnd ? 0 : Int(leadOut * Double(rate)))
-            let lower = max(from, phrases.last?.upperBound ?? 0)
-            let upper = min(to, samples.count)
-            if lower < upper { phrases.append(lower..<upper) }
-        }
-        return phrases
+        return found
     }
 
-    /// Three times the quiet level, but never more than a tenth of the loud one: a track that's
-    /// nearly all speech has no quiet, and a threshold read from its speech would drop words.
-    /// Not proven on every room; too low only costs time, so it errs that way.
+    /// Where a phrase is cut: three times the quiet level, so steady noise isn't speech, but no more
+    /// than a tenth of the loud one. A track with no quiet to measure is nearly all speech, and a
+    /// threshold read from its speech would drop words.
+    ///
+    /// Tried on one call and invented noise. Too low only costs time and lets noise through as phrases.
     static func threshold(for levels: [Float]) -> Float {
-        guard !levels.isEmpty else { return 0 }
+        guard let (quiet, loud) = span(of: levels) else { return 0 }
+        return max(softThreshold(for: levels), min(quiet * 3, loud * 0.1))
+    }
+
+    /// Under this nothing is looked for: not quite twice the quiet level.
+    static func softThreshold(for levels: [Float]) -> Float {
+        guard let (quiet, loud) = span(of: levels) else { return 0 }
+        return max(0.0005, quiet < loud * 0.15 ? quiet * 1.8 : loud * 0.1)
+    }
+
+    /// The level a tenth of the track is under, and its third-loudest 0.1 s: one short word is enough
+    /// for that, and a click is too short.
+    private static func span(of levels: [Float]) -> (quiet: Float, loud: Float)? {
+        guard !levels.isEmpty else { return nil }
         let sorted = levels.sorted()
-        let quiet = sorted[sorted.count / 10]
-        // The loudest hundredth, so a mic that's mostly silent still shows its speech.
-        let loud = sorted[min(sorted.count - 1, sorted.count * 99 / 100)]
-        return max(0.0005, min(quiet * 3, loud * 0.1))
+        let loudHops = min(3, max(1, sorted.count / 5))
+        return (sorted[sorted.count / 10], sorted[sorted.count - loudHops])
     }
 }

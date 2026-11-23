@@ -565,7 +565,20 @@ extension Notebook {
             add(file)
         }
         for file in sidecar?.reportFiles ?? [] where isPlainHTMLName(file) { add(file) }
-        for suffix in fixedSuffixes { add(name + suffix) }
+        for suffix in fixedSuffixes {
+            // A report written from an earlier transcript made it a recording of its own in the
+            // library, with a report that holds the same words (M10 deep review).
+            if TranscriptHistory.suffixes.contains(suffix) {
+                let stem = (name + suffix as NSString).deletingPathExtension
+                if names.contains(stem + sidecarSuffix) || names.contains(stem + ".report.json") {
+                    if names.contains(name + suffix) {
+                        notes.append("\(name + suffix) has a report of its own in the library, so it's left.")
+                    }
+                    continue
+                }
+            }
+            add(name + suffix)
+        }
 
         let hadReport = names.contains(name + ".report.json")
         if hadReport && sidecar?.reportFiles == nil || sidecar?.olderPagesUnrecorded == true {

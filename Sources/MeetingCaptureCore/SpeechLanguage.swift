@@ -24,23 +24,42 @@ enum SpeechLanguage {
         let source: Source
     }
 
-    /// A track that's unsure takes the language of one that is: the other track of this part first,
-    /// then a track of an earlier part (`known`, the latest last). With no sure one anywhere, both
-    /// take the likelier guess, because two people on a call mostly share a language.
-    static func choose(
-        mic: LanguageGuess?, system: LanguageGuess?, known: [LanguageGuess] = []
-    ) -> (mic: Choice, system: Choice) {
-        func sure(_ guess: LanguageGuess?) -> LanguageGuess? {
-            guess.flatMap { $0.probability >= confident ? $0 : nil }
+    /// What each track was last heard as for sure, in earlier parts.
+    struct Earlier: Equatable, Sendable {
+        var mic: LanguageGuess?
+        var system: LanguageGuess?
+
+        mutating func add(mic: LanguageGuess?, system: LanguageGuess?) {
+            if let sure = SpeechLanguage.sure(mic) { self.mic = sure }
+            if let sure = SpeechLanguage.sure(system) { self.system = sure }
         }
+    }
+
+    private static func sure(_ guess: LanguageGuess?) -> LanguageGuess? {
+        guess.flatMap { $0.probability >= confident ? $0 : nil }
+    }
+
+    /// An unsure track takes a language that was heard for sure: its own in an earlier part, then the
+    /// other track's in this part, then the other track's earlier one. If its own guess is any of
+    /// those, the guess stands. With no sure one anywhere, both take the likelier guess, because two
+    /// people on a call mostly share a language.
+    static func choose(
+        mic: LanguageGuess?, system: LanguageGuess?, earlier: Earlier = Earlier()
+    ) -> (mic: Choice, system: Choice) {
         let likeliest = [mic, system].compactMap { $0 }.max { $0.probability < $1.probability }
-        func choice(_ own: LanguageGuess?, other: LanguageGuess?) -> Choice {
+        func choice(_ own: LanguageGuess?, lenders: [LanguageGuess?]) -> Choice {
             if let own = sure(own) { return Choice(code: own.code, source: .heard) }
-            if let lent = sure(other) ?? known.last { return Choice(code: lent.code, source: .borrowed) }
+            let lenders = lenders.compactMap { $0 }
+            if let lent = lenders.first(where: { $0.code == own?.code }) ?? lenders.first {
+                return Choice(code: lent.code, source: .borrowed)
+            }
             if let likeliest { return Choice(code: likeliest.code, source: .unsure) }
             return Choice(code: nil, source: .none)
         }
-        return (choice(mic, other: system), choice(system, other: mic))
+        return (
+            choice(mic, lenders: [earlier.mic, sure(system), earlier.system]),
+            choice(system, lenders: [earlier.system, sure(mic), earlier.mic])
+        )
     }
 
     /// One guess from several windows of a track: the language with the most total probability,
@@ -87,6 +106,20 @@ public struct SpeechPin: Equatable, Sendable {
     init?(main: String?, second: String?) {
         guard let main = main.flatMap(SpeechLanguage.valid) else { return nil }
         self.init(main, second: second.flatMap(SpeechLanguage.valid))
+    }
+
+    /// Cantonese came with large-v3. An older model reads its code as the end of the text and
+    /// transcribes nothing (M10 deep review).
+    public func unknown(to model: String) -> String? {
+        codes.contains("yue") && !model.contains("large-v3") ? "yue" : nil
+    }
+
+    public struct UnknownLanguage: Error, LocalizedError {
+        let code: String
+        let model: String
+        public var errorDescription: String? {
+            "\(model) doesn't know the language \(code). Choose a Large v3 model or another language."
+        }
     }
 
     public var codes: [String] { [main] + (second.map { [$0] } ?? []) }

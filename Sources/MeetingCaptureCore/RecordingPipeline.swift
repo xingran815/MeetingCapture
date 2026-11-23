@@ -147,7 +147,7 @@ struct RecordingPipeline {
         var pendingDebug: [(from: URL, to: URL)] = []
         var echoDebugAudio: [URL] = []
         // Languages heard for sure in earlier parts, for a part that can't tell.
-        var known: [LanguageGuess] = []
+        var known = SpeechLanguage.Earlier()
         var languagesUsed: [String] = []
         for (index, part) in parts.enumerated() {
             // A crashed WAV reads as empty until its header is repaired. Nothing else
@@ -215,13 +215,17 @@ struct RecordingPipeline {
                     "part": .int(index + 1), "parts": .int(parts.count), "echo": .token(echo),
                     "echo_seconds": .seconds(Date().timeIntervalSince(echoStart)),
                     "audio_seconds": .seconds(RecordingFiles.duration(ofAudioAt: part.path) ?? -1),
-                    "source": .token(part.pathExtension.lowercased()),
+                    // A listed extension only: any other is part of a name the user typed.
+                    "source": .token(
+                        RecordingFiles.audioExtensions.contains(part.pathExtension.lowercased())
+                            ? part.pathExtension.lowercased() : "other"),
                     "noise_tracks": .int(tracks.soundsLikeNoise.count),
                 ])
 
             // Both tracks are heard before either is transcribed, so a sure one can help the other.
             if micSource != nil || tracks.system != nil { onStage?(.transcribing, index + 1, parts.count) }
-            let languages = await chooseLanguages(mic: micSource, system: tracks.system, known: &known)
+            let languages = await chooseLanguages(
+                mic: micSource, system: tracks.system, noise: tracks.soundsLikeNoise, known: &known)
             notes += languages.notes.map { "\(part.lastPathComponent): \($0)" }
             for (url, code) in [(micSource, languages.mic.code), (tracks.system, languages.system.code)] {
                 let pinned = transcriber.pinnedLanguages
@@ -348,7 +352,7 @@ struct RecordingPipeline {
 
     /// The language for each track of one part (M10). A pin skips detection.
     private func chooseLanguages(
-        mic: URL?, system: URL?, known: inout [LanguageGuess]
+        mic: URL?, system: URL?, noise: [String], known: inout SpeechLanguage.Earlier
     ) async -> (mic: SpeechLanguage.Choice, system: SpeechLanguage.Choice, notes: [String]) {
         if let pinned = transcriber.pinnedLanguages.first {
             let choice = SpeechLanguage.Choice(code: pinned, source: .pinned)
@@ -356,8 +360,15 @@ struct RecordingPipeline {
         }
         let heardMic = mic == nil ? nil : await transcriber.detectLanguage(path: mic!.path)
         let heardSystem = system == nil ? nil : await transcriber.detectLanguage(path: system!.path)
-        let choice = SpeechLanguage.choose(mic: heardMic, system: heardSystem, known: known)
-        known += [heardMic, heardSystem].compactMap { $0 }.filter { $0.probability >= SpeechLanguage.confident }
+        // What noise was heard as says nothing about the call, so it isn't lent to anyone.
+        let usableMic = noise.contains("mic") ? nil : heardMic
+        let usableSystem = noise.contains("system") ? nil : heardSystem
+        var choice = SpeechLanguage.choose(mic: usableMic, system: usableSystem, earlier: known)
+        known.add(mic: usableMic, system: usableSystem)
+        if choice.mic.source == .none, let heardMic { choice.mic = .init(code: heardMic.code, source: .unsure) }
+        if choice.system.source == .none, let heardSystem {
+            choice.system = .init(code: heardSystem.code, source: .unsure)
+        }
         var notes: [String] = []
         for (track, url, heard, chosen) in [
             ("mic", mic, heardMic, choice.mic), ("system", system, heardSystem, choice.system),
@@ -425,10 +436,22 @@ struct RecordingPipeline {
         var repeats = 0
         for segment in segments {
             let words = Transcriber.cleanSegmentText(segment.text).lowercased().split { !$0.isLetter && !$0.isNumber }
-            guard words.count >= 4 || words.joined().count >= 12 else { continue }
+            // Without spaces a line is one word, and six Chinese characters are already a sentence.
+            let joined = words.joined()
+            guard words.count >= 4 || joined.count >= 12 || joined.count >= 6 && hasNoSpaces(joined) else { continue }
             if !seen.insert(words.joined(separator: " ")).inserted { repeats += 1 }
         }
         return repeats
+    }
+
+    /// Chinese, Japanese, Thai, Lao, Burmese or Khmer, which don't put spaces between words.
+    private static func hasNoSpaces(_ text: String) -> Bool {
+        text.unicodeScalars.contains {
+            switch $0.value {
+            case 0x0E00...0x0EFF, 0x1000...0x109F, 0x1780...0x17FF, 0x3040...0x30FF, 0x3400...0x9FFF: return true
+            default: return false
+            }
+        }
     }
 
     private static func clock(_ seconds: Double) -> String {
@@ -482,10 +505,15 @@ struct RecordingPipeline {
     /// Writes a re-run's transcript to `<base>.txt`, keeping the one it replaces, and updates what
     /// the sidecar says about it. Returns the kept copy, if there was one to keep.
     ///
+    /// A run that found no words doesn't replace one that did: it throws, and nothing changes.
+    ///
     /// Nothing about the audio changes, so `transcribedAt`, which retention counts from, stays.
     @discardableResult
     static func replaceTranscript(base: URL, with transcript: Transcript) throws -> URL? {
         let text = transcript.formatted + "\n"
+        if TranscriptHistory.isBlank(text), TranscriptHistory.hasWords(base: base) {
+            throw TranscriptHistory.NoWords()
+        }
         let kept = try TranscriptHistory.keep(base: base, replacedBy: text)
         try text.write(to: base.appendingPathExtension("txt"), atomically: true, encoding: .utf8)
         let sidecarURL = RecordingSidecar.url(forBase: base)
