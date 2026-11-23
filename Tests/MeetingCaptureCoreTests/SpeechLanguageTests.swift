@@ -42,16 +42,47 @@ final class SpeechLanguageTests: XCTestCase {
         XCTAssertEqual(result.mic, SpeechLanguage.Choice(code: "fr", source: .unsure))
     }
 
-    func testAnUnsureTrackBorrowsFromEarlierPartsLatestLast() {
+    func testAnUnsureTrackBorrowsItsOwnEarlierLanguageThenTheOthersEarlierOne() {
+        // Changed for M10 deep review M3: `known` (one list, latest last) became `Earlier`, one per track.
         let result = SpeechLanguage.choose(
-            mic: guess("en", 0.2), system: nil, known: [guess("de", 0.9), guess("fr", 0.8)])
+            mic: guess("en", 0.2), system: nil,
+            earlier: SpeechLanguage.Earlier(mic: guess("fr", 0.8), system: guess("de", 0.9)))
         XCTAssertEqual(result.mic, SpeechLanguage.Choice(code: "fr", source: .borrowed))
-        XCTAssertEqual(result.system, SpeechLanguage.Choice(code: "fr", source: .borrowed))
+        XCTAssertEqual(result.system, SpeechLanguage.Choice(code: "de", source: .borrowed))
+        let onlyOther = SpeechLanguage.choose(
+            mic: guess("en", 0.2), system: nil, earlier: SpeechLanguage.Earlier(mic: nil, system: guess("de", 0.9)))
+        XCTAssertEqual(onlyOther.mic, SpeechLanguage.Choice(code: "de", source: .borrowed))
     }
 
-    func testASureTrackInThisPartBeatsAnEarlierPart() {
-        let result = SpeechLanguage.choose(mic: guess("en", 0.2), system: guess("tr", 0.8), known: [guess("de", 0.9)])
+    func testASureTrackInThisPartIsLentBeforeTheOthersEarlierLanguage() {
+        let result = SpeechLanguage.choose(
+            mic: guess("en", 0.2), system: guess("tr", 0.8),
+            earlier: SpeechLanguage.Earlier(mic: nil, system: guess("de", 0.9)))
         XCTAssertEqual(result.mic, SpeechLanguage.Choice(code: "tr", source: .borrowed))
+    }
+
+    func testM3OwnEarlierLanguageComesBeforeTheOtherTracksSureOne() {
+        // M10 deep review M3: a mic sure of German earlier doesn't turn Turkish because the system is sure of it now.
+        let result = SpeechLanguage.choose(
+            mic: guess("en", 0.2), system: guess("tr", 0.8),
+            earlier: SpeechLanguage.Earlier(mic: guess("de", 0.9), system: nil))
+        XCTAssertEqual(result.mic, SpeechLanguage.Choice(code: "de", source: .borrowed))
+        XCTAssertEqual(result.system, SpeechLanguage.Choice(code: "tr", source: .heard))
+    }
+
+    func testM3AnUnsureGuessThatMatchesALenderStandsOverAnotherLender() {
+        let result = SpeechLanguage.choose(
+            mic: guess("en", 0.3), system: guess("tr", 0.9),
+            earlier: SpeechLanguage.Earlier(mic: guess("en", 0.8), system: nil))
+        XCTAssertEqual(result.mic, SpeechLanguage.Choice(code: "en", source: .borrowed))
+    }
+
+    func testM3EarlierRemembersTheLatestSureGuessPerTrackOnly() {
+        var earlier = SpeechLanguage.Earlier()
+        earlier.add(mic: guess("de", 0.9), system: guess("tr", 0.9))
+        earlier.add(mic: guess("en", 0.45), system: guess("fr", 0.5))
+        XCTAssertEqual(earlier.mic, guess("de", 0.9), "an unsure guess doesn't replace it")
+        XCTAssertEqual(earlier.system, guess("fr", 0.5))
     }
 
     func testNothingHeardLeavesItToWhisper() {

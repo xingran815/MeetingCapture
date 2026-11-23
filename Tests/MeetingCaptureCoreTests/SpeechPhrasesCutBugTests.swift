@@ -16,7 +16,7 @@ final class SpeechPhrasesCutBugTests: XCTestCase {
         for (n, level) in tail.enumerated() {
             for i in 0..<hop { samples[(116 + n) * hop + i] = level }
         }
-        let ranges = SpeechPhrases.find(in: samples, rate: rate)
+        let ranges = SpeechPhrases.find(in: samples, rate: rate).map(\.range)
         var last = 0
         for range in ranges {
             XCTAssertGreaterThanOrEqual(range.lowerBound, last)

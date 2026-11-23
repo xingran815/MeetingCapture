@@ -124,7 +124,7 @@ final class RunLogTests: XCTestCase {
             userInfo: [NSLocalizedDescriptionKey: "reading /Volumes/ana/secret-plans.txt failed, purple giraffe"])
         log.write("failed2", RunLog.fields(for: ns))
         let bytes = try String(contentsOf: log.file, encoding: .utf8)
-        for leak in ["secret", "giraffe", "/Users", "purple", "ana", "could not open", "reading"] {
+        for leak in ["secret", "giraffe", "/Volumes", "purple", "ana", "could not open", "reading"] {
             XCTAssertFalse(bytes.contains(leak), "\(leak) in:\n\(bytes)")
         }
         let rows = try lines(log.file)

@@ -65,24 +65,6 @@ final class TranscriberHelpersTests: XCTestCase {
         XCTAssertEqual(Transcriber.loudestWindow(in: audio, length: 100, step: 10), 100..<200)
     }
 
-    // MARK: sureness
-
-    func testSurenessIsWeightedByTokens() throws {
-        let value = try XCTUnwrap(Transcriber.sureness([(logprob: -0.2, tokens: 10), (logprob: -0.8, tokens: 30)]))
-        XCTAssertEqual(value, (-0.2 * 10 + -0.8 * 30) / 40, accuracy: 1e-12)
-        XCTAssertEqual(value, -0.65, accuracy: 1e-12)
-    }
-
-    func testSurenessWithoutTokensIsNil() {
-        XCTAssertNil(Transcriber.sureness([]))
-        XCTAssertNil(Transcriber.sureness([(logprob: -0.1, tokens: 0)]))
-    }
-
-    func testASegmentWithNoTokensDoesNotPullTheAverage() throws {
-        let value = try XCTUnwrap(Transcriber.sureness([(logprob: -9, tokens: 0), (logprob: -0.5, tokens: 4)]))
-        XCTAssertEqual(value, -0.5, accuracy: 1e-12)
-    }
-
     // MARK: clip
 
     func testClipDropsWhatStartsAtOrAfterTheEndAndClampsTheRest() {

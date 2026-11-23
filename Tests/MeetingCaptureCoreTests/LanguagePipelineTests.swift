@@ -241,9 +241,10 @@ final class LanguagePipelineTests: AudioTestCase {
 
     func testChineseWithoutSpacesCountsByLength() {
         let long = "今天我们讨论项目的进度安排"
-        let short = "今天我们讨论项目的进"
+        // Changed for the deep review's low finding: six characters without spaces are already a sentence.
+        let short = "今天我们讨"
         XCTAssertEqual(RecordingPipeline.repeatedLines([seg(long), seg(long, 1), seg(long, 2)]), 2)
-        XCTAssertEqual(RecordingPipeline.repeatedLines([seg(short), seg(short, 1)]), 0, "under twelve characters")
+        XCTAssertEqual(RecordingPipeline.repeatedLines([seg(short), seg(short, 1)]), 0, "under six characters")
     }
 
     func testTheNoteComesAtExactlyFourRepeats() async throws {
@@ -331,7 +332,7 @@ final class LanguagePipelineTests: AudioTestCase {
         } catch is SecretError {}
         let bytes = try logBytes()
         XCTAssertTrue(bytes.contains("track.failed"))
-        for leak in ["giraffe", "private-notes", "/Users", "ana"] {
+        for leak in ["giraffe", "private-notes", "/Volumes", "ana"] {
             XCTAssertFalse(bytes.contains(leak), "\(leak) in:\n\(bytes)")
         }
     }

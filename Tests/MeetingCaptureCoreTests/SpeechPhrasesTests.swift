@@ -37,6 +37,9 @@ class SpeechPhrasesBase: XCTestCase {
 
     func sample(_ seconds: Double) -> Int { Int(seconds * Double(rate)) }
 
+    func phrases(_ samples: [Float]) -> [SpeechPhrases.Phrase] { SpeechPhrases.find(in: samples, rate: rate) }
+    func phraseRanges(_ samples: [Float]) -> [Range<Int>] { phrases(samples).map(\.range) }
+
     /// Ordered, not overlapping, in bounds, never empty.
     func assertWellFormed(_ ranges: [Range<Int>], count: Int, file: StaticString = #filePath, line: UInt = #line) {
         var last = 0
@@ -57,6 +60,84 @@ class SpeechPhrasesBase: XCTestCase {
     }
 
 
+    /// Noisy layouts: fractional edges, a random noise floor, level jitter every hop, long bursts near
+    /// the 12 s cut with fading tails. Checks no trap, order, bounds, no overlap, and that every hop
+    /// over the threshold is covered unless its run of loud hops is under 0.3 s.
+    func checkNoisyLayouts(_ seeds: ClosedRange<UInt64>, seconds: Double = 45) {
+        for seed in seeds {
+            var rng = Seeded(state: seed &* 7919 &+ 13)
+            let count = Int(seconds * Double(rate))
+            let floor = Float.random(in: 0...0.003, using: &rng)
+            var audio = (0..<count).map { _ in Float.random(in: -floor...floor, using: &rng) }
+            var at = Double.random(in: 0.2...2, using: &rng)
+            while at < seconds - 1 {
+                let long = Bool.random(using: &rng)
+                let length =
+                    long ? Double.random(in: 10.5...13.5, using: &rng) : Double.random(in: 0.2...5, using: &rng)
+                let amp = Float.random(in: 0.02...0.5, using: &rng)
+                let fade = Double.random(in: 0...1.5, using: &rng)
+                let from = Int(at * Double(rate))
+                let to = min(Int((at + length) * Double(rate)), count)
+                var jitter: Float = 1
+                for i in from..<max(from, to) {
+                    if (i - from) % hop == 0 { jitter = Float.random(in: 0.4...1.6, using: &rng) }
+                    let left = Double(to - i) / Double(rate)
+                    let envelope = Float(min(1, left / max(fade, 0.001)))
+                    audio[i] += amp * jitter * envelope * sin(2 * .pi * 300 * Float(i) / Float(rate))
+                }
+                at += length + Double.random(in: 0.05...3, using: &rng)
+            }
+            let ranges = phraseRanges(audio)
+            assertWellFormed(ranges, count: count)
+
+            let levels = stride(from: 0, through: count - hop, by: hop).map { start in
+                (audio[start..<(start + hop)].reduce(Float(0)) { $0 + $1 * $1 } / Float(hop)).squareRoot()
+            }
+            let threshold = SpeechPhrases.threshold(for: levels)
+            let flags = covered(ranges, count: count)
+            var h = 0
+            while h < levels.count {
+                guard levels[h] > threshold else {
+                    h += 1
+                    continue
+                }
+                var end = h
+                while end + 1 < levels.count, levels[end + 1] > threshold { end += 1 }
+                if end - h + 1 >= 3 {
+                    for hopIndex in h...end {
+                        let missing = (hopIndex * hop..<(hopIndex + 1) * hop).first { !flags[$0] }
+                        XCTAssertNil(missing, "seed \(seed): loud hop \(hopIndex) (run \(h)...\(end)) not covered")
+                    }
+                }
+                h = end + 1
+            }
+
+            // Soft stretches of 1 s or more over the soft level, at least 0.7 s from any loud hop, are
+            // phrases too (M10 deep review M6).
+            let soft = SpeechPhrases.softThreshold(for: levels)
+            let loudHops = levels.indices.filter { levels[$0] > threshold }
+            func awayFromLoud(_ hopIndex: Int) -> Bool { loudHops.allSatisfy { abs($0 - hopIndex) >= 7 } }
+            let candidates = levels.indices.filter { levels[$0] > soft && levels[$0] <= threshold && awayFromLoud($0) }
+            var group: [Int] = []
+            func checkGroup() {
+                if group.count >= 10 {
+                    for hopIndex in group {
+                        let missing = (hopIndex * hop..<(hopIndex + 1) * hop).first { !flags[$0] }
+                        XCTAssertNil(
+                            missing,
+                            "seed \(seed): soft hop \(hopIndex) of \(group.first!)...\(group.last!) not covered")
+                    }
+                }
+                group = []
+            }
+            for hopIndex in candidates {
+                if let last = group.last, hopIndex != last + 1 { checkGroup() }
+                group.append(hopIndex)
+            }
+            checkGroup()
+        }
+    }
+
     func checkSeededLayouts(_ seeds: ClosedRange<UInt64>) {
         for seed in seeds {
             var rng = Seeded(state: seed &* 977)
@@ -71,7 +152,7 @@ class SpeechPhrasesBase: XCTestCase {
             }
             let seconds = (bursts.last?.to ?? 10) + 3
             let audio = track(seconds, bursts, noise: 0, seed: seed)
-            let ranges = SpeechPhrases.find(in: audio, rate: rate)
+            let ranges = phraseRanges(audio)
             assertWellFormed(ranges, count: audio.count)
             let flags = covered(ranges, count: audio.count)
             for range in ranges { XCTAssertLessThanOrEqual(range.count, sample(12.5), "seed \(seed): \(range)") }
@@ -94,13 +175,13 @@ final class SpeechPhrasesTests: SpeechPhrasesBase {
     // MARK: Basics
 
     func testSilenceHasNoPhrases() {
-        XCTAssertEqual(SpeechPhrases.find(in: [Float](repeating: 0, count: sample(10)), rate: rate), [])
+        XCTAssertEqual(phraseRanges([Float](repeating: 0, count: sample(10))), [])
     }
 
     func testAnEmptyTrackAndOneShorterThanAHopHaveNoPhrases() {
-        XCTAssertEqual(SpeechPhrases.find(in: [], rate: rate), [])
-        XCTAssertEqual(SpeechPhrases.find(in: [Float](repeating: 0.5, count: hop - 1), rate: rate), [])
-        XCTAssertEqual(SpeechPhrases.find(in: [0.5], rate: rate), [])
+        XCTAssertEqual(phraseRanges([]), [])
+        XCTAssertEqual(phraseRanges([Float](repeating: 0.5, count: hop - 1)), [])
+        XCTAssertEqual(phraseRanges([0.5]), [])
     }
 
     func testARateOfZeroIsNotACrash() {
@@ -109,7 +190,7 @@ final class SpeechPhrasesTests: SpeechPhrasesBase {
 
     func testToneBurstsSeparatedByPausesGiveOneRangeEachWithPadding() {
         let audio = track(8, [Burst(from: 1, to: 2), Burst(from: 4, to: 5)])
-        let ranges = SpeechPhrases.find(in: audio, rate: rate)
+        let ranges = phraseRanges(audio)
         XCTAssertEqual(ranges.count, 2, "\(ranges)")
         assertWellFormed(ranges, count: audio.count)
         guard ranges.count == 2 else { return }
@@ -124,26 +205,26 @@ final class SpeechPhrasesTests: SpeechPhrasesBase {
 
     func testAGapShorterThanThePauseDoesNotSplit() {
         let audio = track(6, [Burst(from: 1, to: 2), Burst(from: 2.5, to: 3.5)])
-        let ranges = SpeechPhrases.find(in: audio, rate: rate)
+        let ranges = phraseRanges(audio)
         XCTAssertEqual(ranges.count, 1, "\(ranges)")
         XCTAssertTrue(ranges.first.map { $0.contains(sample(1.5)) && $0.contains(sample(3.4)) } ?? false)
     }
 
     func testAGapLongerThanThePauseSplits() {
         let audio = track(6, [Burst(from: 1, to: 2), Burst(from: 2.9, to: 3.9)])
-        let ranges = SpeechPhrases.find(in: audio, rate: rate)
+        let ranges = phraseRanges(audio)
         XCTAssertEqual(ranges.count, 2, "\(ranges)")
         assertWellFormed(ranges, count: audio.count)
     }
 
     func testPaddingNeverOverlapsTheNeighbourWhenTheGapIsJustOverThePause() {
         let audio = track(6, [Burst(from: 1, to: 2), Burst(from: 2.8, to: 3.8)])
-        assertWellFormed(SpeechPhrases.find(in: audio, rate: rate), count: audio.count)
+        assertWellFormed(phraseRanges(audio), count: audio.count)
     }
 
     func testPaddingIsKeptInsideTheTrackAtBothEnds() {
         let audio = track(3, [Burst(from: 0, to: 0.6), Burst(from: 2.4, to: 3)])
-        let ranges = SpeechPhrases.find(in: audio, rate: rate)
+        let ranges = phraseRanges(audio)
         assertWellFormed(ranges, count: audio.count)
         XCTAssertEqual(ranges.first?.lowerBound, 0)
         XCTAssertEqual(ranges.last?.upperBound, audio.count)
@@ -155,7 +236,7 @@ final class SpeechPhrasesTests: SpeechPhrasesBase {
         // 30 s of speech with one soft dip at 10.0 to 10.3 s, inside the last 3 s of the first 12.
         let audio = track(
             30, [Burst(from: 0, to: 10), Burst(from: 10, to: 10.3, amp: 0.05), Burst(from: 10.3, to: 30)])
-        let ranges = SpeechPhrases.find(in: audio, rate: rate)
+        let ranges = phraseRanges(audio)
         assertWellFormed(ranges, count: audio.count)
         XCTAssertGreaterThanOrEqual(ranges.count, 3, "\(ranges)")
         // No range runs past the longest phrase, and the first ends at the dip.
@@ -166,7 +247,7 @@ final class SpeechPhrasesTests: SpeechPhrasesBase {
 
     func testACutLeavesNoGapAndNoOverlap() {
         let audio = track(30, [Burst(from: 0, to: 30)])
-        let ranges = SpeechPhrases.find(in: audio, rate: rate)
+        let ranges = phraseRanges(audio)
         assertWellFormed(ranges, count: audio.count)
         XCTAssertGreaterThanOrEqual(ranges.count, 3)
         for pair in zip(ranges, ranges.dropFirst()) {
@@ -181,7 +262,7 @@ final class SpeechPhrasesTests: SpeechPhrasesBase {
 
     func testAPhraseJustUnderTheLongestIsNotCut() {
         let audio = track(14, [Burst(from: 1, to: 12)])
-        XCTAssertEqual(SpeechPhrases.find(in: audio, rate: rate).count, 1)
+        XCTAssertEqual(phraseRanges(audio).count, 1)
     }
 
     // MARK: Level reading
@@ -189,13 +270,13 @@ final class SpeechPhrasesTests: SpeechPhrasesBase {
     func testAContinuousLoudTrackIsNotDropped() {
         // Speech from the first to the last sample: no quiet to read a threshold from.
         let audio = track(20, [Burst(from: 0, to: 20)], noise: 0)
-        let flags = covered(SpeechPhrases.find(in: audio, rate: rate), count: audio.count)
+        let flags = covered(phraseRanges(audio), count: audio.count)
         XCTAssertFalse(flags.contains(false), "part of a track that is all speech was left out")
     }
 
     func testAMostlySilentTrackWithALittleSpeechIsFound() {
         let audio = track(60, [Burst(from: 30, to: 31.5)])
-        let ranges = SpeechPhrases.find(in: audio, rate: rate)
+        let ranges = phraseRanges(audio)
         XCTAssertEqual(ranges.count, 1, "\(ranges)")
         XCTAssertTrue(ranges.first.map { $0.contains(sample(30.2)) && $0.contains(sample(31.4)) } ?? false)
     }
@@ -203,25 +284,26 @@ final class SpeechPhrasesTests: SpeechPhrasesBase {
     func testAMostlySilentTrackOfExactZerosWithASentenceIsFound() {
         var audio = [Float](repeating: 0, count: sample(120))
         for i in sample(50)..<sample(52) { audio[i] = 0.1 * sin(2 * .pi * 300 * Float(i) / Float(rate)) }
-        XCTAssertEqual(SpeechPhrases.find(in: audio, rate: rate).count, 1)
+        XCTAssertEqual(phraseRanges(audio).count, 1)
     }
 
     func testAQuietSpeakerIsFoundNextToALoudOne() {
         let audio = track(10, [Burst(from: 1, to: 2, amp: 0.5), Burst(from: 6, to: 7, amp: 0.06)])
-        XCTAssertEqual(SpeechPhrases.find(in: audio, rate: rate).count, 2)
+        XCTAssertEqual(phraseRanges(audio).count, 2)
     }
 
     func testAClickOfATenthOfASecondIsDroppedAndAWordIsKept() {
         let audio = track(6, [Burst(from: 1, to: 1.1, amp: 0.5), Burst(from: 3, to: 3.4)])
-        let ranges = SpeechPhrases.find(in: audio, rate: rate)
+        let ranges = phraseRanges(audio)
         XCTAssertEqual(ranges.count, 1, "\(ranges)")
         XCTAssertTrue(ranges.first.map { $0.contains(sample(3.0)) && $0.contains(sample(3.39)) } ?? false)
         XCTAssertFalse(ranges.contains { $0.contains(sample(1.05)) })
     }
 
     func testTheShortestWordKeptIsThreeTenthsOfASecond() {
-        XCTAssertEqual(SpeechPhrases.find(in: track(4, [Burst(from: 1, to: 1.3)]), rate: rate).count, 1)
-        XCTAssertEqual(SpeechPhrases.find(in: track(4, [Burst(from: 1, to: 1.2)]), rate: rate).count, 0)
+        XCTAssertEqual(phraseRanges(track(4, [Burst(from: 1, to: 1.3)])).count, 1)
+        // A loud 0.2 s sound is a word like "ja" and is kept (M10 deep review); a soft one is a click.
+        XCTAssertEqual(phraseRanges(track(4, [Burst(from: 1, to: 1.2)])).count, 1)
     }
 
     // MARK: threshold
@@ -232,15 +314,23 @@ final class SpeechPhrasesTests: SpeechPhrasesBase {
     }
 
     func testThresholdIsThreeTimesTheQuietButNoMoreThanATenthOfTheLoud() {
-        var levels = [Float](repeating: 0.01, count: 90) + [Float](repeating: 0.5, count: 10)
+        // Changed with the deep review's threshold: the loud level is that of the loudest 3 s (a fifth of
+        // a short track), so the loud part here is 30 of 100 hops.
+        var levels = [Float](repeating: 0.01, count: 70) + [Float](repeating: 0.5, count: 30)
         XCTAssertEqual(SpeechPhrases.threshold(for: levels), 0.03, accuracy: 1e-6)
+        XCTAssertEqual(SpeechPhrases.softThreshold(for: levels), 0.018, accuracy: 1e-6)
         // With no quiet at all the loud cap rules.
         levels = [Float](repeating: 0.4, count: 100)
         XCTAssertEqual(SpeechPhrases.threshold(for: levels), 0.04, accuracy: 1e-6)
+        XCTAssertEqual(SpeechPhrases.softThreshold(for: levels), 0.04, accuracy: 1e-6)
     }
 
     func testEverySampleOfEveryWordIsCoveredOnASeededLayout() {
         checkSeededLayouts(1...1)
+    }
+
+    func testNoisyLayoutsAreWellFormedAndKeepEveryLoudRun() {
+        checkNoisyLayouts(1...3)
     }
 }
 
@@ -249,8 +339,146 @@ final class SpeechPhrasesSlowTests: SpeechPhrasesBase {
     func testEverySampleOfEveryWordIsCoveredOverSeveralSeededLayouts() {
         checkSeededLayouts(1...8)
     }
+
+    func testManyNoisyLayoutsAreWellFormedAndKeepEveryLoudRun() {
+        checkNoisyLayouts(1...25)
+    }
 }
 
 private func assertNear(_ a: Int, _ b: Int, within accuracy: Int, file: StaticString = #filePath, line: UInt = #line) {
     XCTAssertLessThanOrEqual(abs(a - b), accuracy, "\(a) vs \(b)", file: file, line: line)
+}
+
+/// The M10 reviews' findings about cutting a track into phrases.
+class SpeechPhrasesReviewBase: SpeechPhrasesBase {
+
+    func checkNoiseWithShortSpeech(seconds: Double) {
+        // M10 deep review M5: 0.002 noise with 5 s of speech in a long recording found no pause.
+        let at = seconds / 2
+        let audio = track(seconds, [Burst(from: at, to: at + 5)], noise: 0.002)
+        let found = phrases(audio)
+        assertWellFormed(found.map(\.range), count: audio.count)
+        XCTAssertEqual(found.count, 1, "\(found.map(\.range))")
+        let covered = found.reduce(0) { $0 + $1.range.count }
+        XCTAssertTrue(
+            found.first.map { $0.range.contains(sample(at + 0.2)) && $0.range.contains(sample(at + 4.8)) } ?? false)
+        XCTAssertLessThan(covered, sample(7), "only the speech and its margins")
+    }
+}
+
+final class SpeechPhrasesReviewTests: SpeechPhrasesReviewBase {
+
+    func testM5LightNoiseWithAShortSpeechInALongTrack() {
+        checkNoiseWithShortSpeech(seconds: 60)
+    }
+
+    func testM6HeavyNoiseWithQuietSpeechFindsEveryPause() {
+        // M10 deep review M6: noise 0.006 with speech at 0.05, 4 s of speech and 2 s of pause.
+        let bursts = (0..<8).map { Burst(from: Double($0) * 6 + 1, to: Double($0) * 6 + 5, amp: 0.05) }
+        let audio = track(52, bursts, noise: 0.006)
+        let found = phrases(audio)
+        assertWellFormed(found.map(\.range), count: audio.count)
+        XCTAssertEqual(found.count, 8, "\(found.map(\.range))")
+        for (n, burst) in bursts.enumerated() {
+            XCTAssertTrue(
+                found.contains {
+                    $0.range.contains(sample(burst.from + 0.3)) && $0.range.contains(sample(burst.to - 0.3))
+                }, "burst \(n)")
+        }
+        // The middle of each pause is outside every phrase.
+        for n in 0..<7 {
+            let pauseMiddle = sample(Double(n) * 6 + 6)
+            XCTAssertFalse(found.contains { $0.range.contains(pauseMiddle) }, "pause \(n)")
+        }
+    }
+
+    func testM6ALoudSoundOfTwoTenthsIsFoundAtEveryGridAlignment() {
+        // Speech elsewhere gives the track its loud level; the sound sits in quiet.
+        for step in 0..<10 {
+            let from = 40 + Double(step) * 0.01
+            let audio = track(60, [Burst(from: 20, to: 25), Burst(from: from, to: from + 0.2, amp: 0.5)], noise: 0.002)
+            let found = phrases(audio)
+            XCTAssertTrue(
+                found.contains { $0.range.contains(sample(from + 0.1)) },
+                "offset \(step) hundredths: \(found.map(\.range))")
+            XCTAssertFalse(found.contains { $0.range.contains(sample(35)) }, "quiet stays out")
+        }
+    }
+
+    func testM6ASoftSpeakerAfterALoudLecturerIsFound() {
+        // The lecturer at 0.25, then a soft speaker at 0.022 over 0.01 noise.
+        let audio = track(30, [Burst(from: 0, to: 10, amp: 0.25), Burst(from: 12, to: 16, amp: 0.022)], noise: 0.01)
+        let found = phrases(audio)
+        XCTAssertTrue(
+            found.contains { $0.range.contains(sample(12.5)) && $0.range.contains(sample(15.5)) },
+            "\(found.map(\.range))")
+        XCTAssertFalse(found.contains { $0.range.contains(sample(25)) }, "the noise after is not speech")
+    }
+
+    func testM6ASoftPhraseJustBeforeALoudOneNeverTrimsItsOnset() {
+        // The soft speaker is 0.6 s before the lecturer; the lecturer's first and last hops stay inside.
+        let audio = track(
+            40,
+            [
+                Burst(from: 5, to: 9, amp: 0.025), Burst(from: 9.6, to: 15, amp: 0.3),
+                Burst(from: 20, to: 24, amp: 0.025),
+            ],
+            noise: 0.01)
+        let found = phrases(audio)
+        assertWellFormed(found.map(\.range), count: audio.count)
+        XCTAssertTrue(
+            found.contains { $0.range.contains(sample(9.6)) && $0.range.contains(sample(14.9)) },
+            "\(found.map(\.range))")
+        XCTAssertTrue(
+            found.contains { $0.range.contains(sample(6)) && $0.range.contains(sample(8.5)) }, "soft one found")
+        XCTAssertTrue(
+            found.contains { $0.range.contains(sample(21)) && $0.range.contains(sample(23.5)) }, "soft one after")
+        for pair in zip(found, found.dropFirst()) {
+            XCTAssertLessThanOrEqual(pair.0.range.upperBound, pair.1.range.lowerBound)
+        }
+    }
+
+    func testM6SteadyNoiseAloneNeverCrashes() {
+        for noise: Float in [0.0005, 0.002, 0.01, 0.05] {
+            let audio = track(30, [], noise: noise)
+            assertWellFormed(phraseRanges(audio), count: audio.count)
+        }
+    }
+
+    func testM7SpeechEndIsTheLastLoudHopForAPauseAndTheRangeEndForACut() {
+        let audio = track(8, [Burst(from: 1, to: 2.04), Burst(from: 5, to: 6)], noise: 0)
+        let found = phrases(audio)
+        XCTAssertEqual(found.count, 2)
+        // The last loud hop of the first is the one holding 2.0 to 2.04; its end is 2.1 s.
+        XCTAssertEqual(found[0].speechEnd, sample(2.1), "\(found)")
+        XCTAssertEqual(found[0].range.upperBound, sample(2.1) + sample(0.3))
+        XCTAssertEqual(found[1].speechEnd, sample(6))
+
+        let long = phrases(track(30, [Burst(from: 0, to: 30)], noise: 0))
+        XCTAssertGreaterThanOrEqual(long.count, 3)
+        for phrase in long.dropLast() {
+            XCTAssertEqual(phrase.speechEnd, phrase.range.upperBound, "a forced cut ends where the speech goes on")
+        }
+        for phrase in long { XCTAssertLessThanOrEqual(phrase.speechEnd, phrase.range.upperBound) }
+    }
+
+    func testM7TheLeadOutIsClampedAtTheEndOfTheFile() {
+        let audio = track(3, [Burst(from: 2.5, to: 2.9)], noise: 0)
+        let found = phrases(audio)
+        XCTAssertEqual(found.count, 1)
+        XCTAssertEqual(found[0].range.upperBound, audio.count)
+        XCTAssertEqual(found[0].speechEnd, sample(2.9))
+        XCTAssertLessThan(found[0].speechEnd, found[0].range.upperBound)
+    }
+
+    func testM7SpeechEndNeverPastTheRangeAtTheFileEnd() {
+        let audio = track(3, [Burst(from: 2.4, to: 3)], noise: 0)
+        for phrase in phrases(audio) { XCTAssertLessThanOrEqual(phrase.speechEnd, phrase.range.upperBound) }
+    }
+}
+
+final class SpeechPhrasesReviewSlowTests: SpeechPhrasesReviewBase {
+    func testM5LightNoiseWithFiveSecondsOfSpeechIn600Seconds() {
+        checkNoiseWithShortSpeech(seconds: 600)
+    }
 }
