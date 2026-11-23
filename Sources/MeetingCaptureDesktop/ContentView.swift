@@ -192,6 +192,8 @@ struct TopBar: View {
             Menu {
                 Button("Transcribe Again") { model.transcribeAgain(entry) }
                     .disabled(entry.audioFiles.isEmpty || model.isProcessing)
+                TranscribeInMenu { model.transcribeAgain(entry, languages: $0) }
+                    .disabled(entry.audioFiles.isEmpty || model.isProcessing || !model.canChooseLanguage)
                 Button("Write the Report Again") { actions.writeAgain(entry) }
                     .disabled(!entry.hasTranscript || model.isProcessing)
             } label: {

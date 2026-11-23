@@ -510,7 +510,9 @@ public struct TrashPlan: Sendable {
 
 extension Notebook {
 
-    static let fixedSuffixes = [".txt", ".md", ".report.md", ".report.json", ".edits.json", ".notes.md"]
+    static let fixedSuffixes =
+        [".txt", ".md", ".report.md", ".report.json", ".edits.json", ".notes.md"]
+        + TranscriptHistory.suffixes
     private static let sidecarSuffix = ".mcmeta.json"
 
     /// Moves a file to the Trash; tests pass their own so they never touch the real one.

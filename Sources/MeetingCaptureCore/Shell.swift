@@ -255,6 +255,9 @@ final class Shell {
         let actions: [MenuItem] = [
             MenuItem(key: "o", label: "Open report", enabled: entry.hasReport),
             MenuItem(key: "t", label: "Transcribe again", enabled: !entry.audioFiles.isEmpty),
+            MenuItem(
+                key: "y", label: "Transcribe again in another language",
+                enabled: !entry.audioFiles.isEmpty && !config.whisperModel.contains(".en")),
             MenuItem(key: "w", label: "Write the report again", enabled: entry.hasTranscript),
             MenuItem(key: "s", label: "Rename or merge speakers", enabled: entry.hasTranscript),
             MenuItem(key: "r", label: "Rename the title"),
@@ -290,6 +293,9 @@ final class Shell {
             } catch { print("❌  Couldn't open it: \(error.localizedDescription)") }
         case "t":
             if let first = entry.audioFiles.first { await runTranscribe(wavPaths: [first.path]) }
+        case "y":
+            guard let first = entry.audioFiles.first, let languages = askLanguages() else { return }
+            await runTranscribe(wavPaths: [first.path], languages: languages)
         case "w":
             var keep = true
             if entry.hasContentEdits {
@@ -624,10 +630,10 @@ final class Shell {
     // MARK: - Pipeline primitives
 
     @discardableResult
-    private func runTranscribe(wavPaths: [String]) async -> String? {
+    private func runTranscribe(wavPaths: [String], languages: SpeechPin? = nil) async -> String? {
         guard let first = wavPaths.first else { return nil }
         let processor = MeetingProcessor(config: config)
-        let result = await processor.transcribe(audio: URL(fileURLWithPath: first))
+        let result = await processor.transcribe(audio: URL(fileURLWithPath: first), languages: languages)
         report(result, processor: processor, printTranscript: true)
         return result.transcript
     }
@@ -706,6 +712,7 @@ final class Shell {
             return [
                 .separator("── Capture & transcription ──────────"),
                 MenuItem(key: "1", label: "Whisper model           [\(c.whisperModel)]"),
+                MenuItem(key: "g", label: "Speech language         [\(c.speechPin?.text ?? "detect")]"),
                 MenuItem(key: "2", label: "Safety cap (minutes)    [\(c.defaultDurationMinutes)]"),
                 MenuItem(key: "3", label: "Output directory        [\(c.outputDirectory)]"),
                 MenuItem(key: "4", label: "Auto-transcribe         [\(c.autoTranscribe ? "on" : "off")]"),
@@ -731,6 +738,7 @@ final class Shell {
                         "Keep audio for          [\(c.audioRetentionDays == 0 ? "forever" : "\(c.audioRetentionDays) days")]"
                 ),
                 .separator("─────────────────────────────────────"),
+                MenuItem(key: "o", label: "Show the log in Finder"),
                 MenuItem(key: "r", label: "Reset to defaults"),
             ]
         }
@@ -744,6 +752,7 @@ final class Shell {
             guard items.indices.contains(i) else { return }
             switch items[i].key {
             case "1": promptWhisperModel()
+            case "g": promptWhisperLanguageIfNeeded()
             case "2": promptInt(\.defaultDurationMinutes, label: "safety cap (minutes)", min: 1, max: 600)
             case "3": promptString(\.outputDirectory, label: "output directory")
             case "4": toggle(\.autoTranscribe, label: "Auto-transcribe")
@@ -765,6 +774,13 @@ final class Shell {
             case "s": promptMeetingApps()
             case "d":
                 promptInt(\.audioRetentionDays, label: "days to keep audio (0 = forever)", min: 0, max: 3650)
+            case "o":
+                let folder = RunLog.defaultFolder
+                if FileManager.default.fileExists(atPath: folder.path) {
+                    openWithSystem([folder.path])
+                } else {
+                    print("No log yet. It starts with the next recording.")
+                }
             case "r":
                 config = Config()
                 persistConfig()
@@ -1096,27 +1112,47 @@ final class Shell {
         }
     }
 
-    /// For multilingual models, optionally pin a language. Leaving it blank
+    /// The languages for one run. Nil if the user gave none, or one Whisper doesn't know.
+    private func askLanguages() -> SpeechPin? {
+        guard let v = askLine("Language for this run, such as de, or two spoken in it, such as de,tr"), !v.isEmpty
+        else { return nil }
+        guard let pin = SpeechPin(parsing: v) else {
+            print("❌  Whisper doesn't know \"\(v)\". Give one language code, or two with a comma.")
+            return nil
+        }
+        return pin
+    }
+
+    /// For multilingual models, optionally pin one or two languages. Leaving it blank
     /// lets Whisper auto-detect on the first window — that's faster than
     /// pinning when wrong and still works. Pinning is only useful if
     /// auto-detection picks the wrong language.
     private func promptWhisperLanguageIfNeeded() {
         guard !config.whisperModel.contains(".en") else {
+            print("\(config.whisperModel) only knows English.")
             // Switching back to an .en model — clear any stale language pin.
-            if config.whisperLanguage != nil {
+            if config.whisperLanguage != nil || config.whisperSecondLanguage != nil {
                 config.whisperLanguage = nil
+                config.whisperSecondLanguage = nil
                 persistConfig()
             }
             return
         }
-        let cur = config.whisperLanguage ?? "auto-detect"
+        let cur = config.speechPin?.text ?? "auto-detect"
         print("Multilingual model. Language is auto-detected from the audio by default.")
-        guard let v = askLine("Pin a language code (en, zh, ja, …) or blank for auto [\(cur)]")
+        print("Two languages in one call: give both, such as de,tr. It takes about twice as long.")
+        guard let v = askLine("Language code (en, de, zh, …), two with a comma, or blank for auto [\(cur)]")
         else { return }
         let trimmed = v.trimmingCharacters(in: .whitespaces)
-        config.whisperLanguage = trimmed.isEmpty ? nil : trimmed
+        let pin = SpeechPin(parsing: trimmed)
+        guard trimmed.isEmpty || pin != nil else {
+            print("❌  Whisper doesn't know \"\(trimmed)\". Give one language code, or two with a comma.")
+            return
+        }
+        config.whisperLanguage = pin?.main
+        config.whisperSecondLanguage = pin?.second
         persistConfig()
-        print("✓  Whisper language: \(config.whisperLanguage ?? "auto-detect")")
+        print("✓  Speech language: \(config.speechPin?.text ?? "auto-detect")")
     }
 
     /// Verify one configuration's provider/model/key actually work with a

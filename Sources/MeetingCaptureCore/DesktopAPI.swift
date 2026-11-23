@@ -16,6 +16,10 @@ public struct AppSettings: Equatable, Sendable {
     /// 0 keeps audio forever.
     public var audioRetentionDays: Int
     public var whisperModel: String
+    /// The pinned speech language, such as `de`; nil detects it.
+    public var whisperLanguage: String?
+    /// A second one spoken in the same recordings; used only with the first.
+    public var whisperSecondLanguage: String?
     public var captureAllAudio: Bool
     public var enabledMeetingAppIDs: [String]
     public var micEnabled: Bool
@@ -29,6 +33,8 @@ public struct AppSettings: Equatable, Sendable {
         outputDirectory = c.outputDirectory
         audioRetentionDays = c.audioRetentionDays
         whisperModel = c.whisperModel
+        whisperLanguage = c.whisperLanguage
+        whisperSecondLanguage = c.whisperSecondLanguage
         captureAllAudio = c.captureAllAudio
         enabledMeetingAppIDs = c.enabledMeetingAppIDs
         micEnabled = c.micEnabled
@@ -53,6 +59,12 @@ public struct AppSettings: Equatable, Sendable {
         guard AudioRetention.isValid(days: audioRetentionDays) else { throw SettingsError.badRetention }
         guard let cli = CLIKind(rawValue: primaryCLI) else { throw SettingsError.badCLI }
         guard WhisperModelCatalog.isValidID(whisperModel) else { throw SettingsError.badModel }
+        // Only a change made here is checked: the terminal may have saved a code it took as typed.
+        for path in [\AppSettings.whisperLanguage, \.whisperSecondLanguage] {
+            if let code = self[keyPath: path], code != original?[keyPath: path], !SpeechLanguageChoice.isValid(code) {
+                throw SettingsError.badLanguage
+            }
+        }
         if let original, original == self { return }
         func changed<T: Equatable>(_ path: KeyPath<AppSettings, T>) -> Bool {
             original.map { $0[keyPath: path] != self[keyPath: path] } ?? true
@@ -61,6 +73,8 @@ public struct AppSettings: Equatable, Sendable {
         if changed(\.outputDirectory) { c.outputDirectory = outputDirectory }
         if changed(\.audioRetentionDays) { c.audioRetentionDays = audioRetentionDays }
         if changed(\.whisperModel) { c.whisperModel = whisperModel }
+        if changed(\.whisperLanguage) { c.whisperLanguage = whisperLanguage }
+        if changed(\.whisperSecondLanguage) { c.whisperSecondLanguage = whisperSecondLanguage }
         if changed(\.captureAllAudio) { c.captureAllAudio = captureAllAudio }
         if changed(\.enabledMeetingAppIDs) {
             c.enabledMeetingAppIDs = enabledMeetingAppIDs.filter { MeetingApp.allIDs.contains($0) }
@@ -72,11 +86,12 @@ public struct AppSettings: Equatable, Sendable {
     }
 
     public enum SettingsError: Error, LocalizedError {
-        case badRetention, badCLI, badModel
+        case badRetention, badCLI, badModel, badLanguage
         public var errorDescription: String? {
             switch self {
             case .badRetention: return "Keep audio for must be 1 to 3650 days, or forever."
             case .badCLI: return "Choose Claude or Codex."
+            case .badLanguage: return "Choose a language Whisper knows."
             case .badModel: return "That speech model name isn't valid."
             }
         }
@@ -124,6 +139,9 @@ public enum WhisperModelCatalog {
         .init(id: "openai_whisper-small", title: "Small, multilingual", blurb: "for Chinese etc.", approxMB: 470),
         .init(
             id: "openai_whisper-medium", title: "Medium, multilingual", blurb: "slower, more accurate", approxMB: 1400),
+        .init(
+            id: "openai_whisper-large-v3-v20240930_626MB", title: "Large v3 Turbo, multilingual",
+            blurb: "best for two languages", approxMB: 630),
     ]
 
     /// A model id is safe to pass on: the listed ones, or a custom one of plain characters.
@@ -284,9 +302,16 @@ public final class MeetingProcessor {
     }
 
     private let config: Config
+    private let log: RunLog?
 
-    public init() { self.config = Config.load() }
-    init(config: Config) { self.config = config }
+    public init() {
+        self.config = Config.load()
+        self.log = .standard
+    }
+    init(config: Config, log: RunLog? = .standard) {
+        self.config = config
+        self.log = log
+    }
 
     public var autoTranscribe: Bool { config.autoTranscribe }
     public var autoSummarize: Bool { config.autoSummarize }
@@ -303,6 +328,13 @@ public final class MeetingProcessor {
     /// Finishes a new recording: transcript, M4A, then the report when the settings say so.
     /// A transcription failure keeps the WAVs, and the next launch offers them again.
     public func finish(parts: [URL], base: URL, onEvent: @escaping (Event) -> Void = { _ in }) async -> Result {
+        let started = logStart("recording", base: base, languages: nil)
+        let result = await finishing(parts: parts, base: base, onEvent: onEvent)
+        logEnd("recording", base: base, result, since: started)
+        return result
+    }
+
+    private func finishing(parts: [URL], base: URL, onEvent: @escaping (Event) -> Void) async -> Result {
         var result = Result()
         do {
             let transcriber = config.autoTranscribe ? try await loadTranscriber() : nil
@@ -319,6 +351,7 @@ public final class MeetingProcessor {
                 onEvent(.transcribed(transcript.formatted))
             }
         } catch {
+            log?.write("transcription.failed", RunLog.fields(for: error))
             result.failure =
                 "Transcription failed: \(error.localizedDescription) The audio is kept, and it is offered again."
             result.failedStage = .transcribing
@@ -330,22 +363,38 @@ public final class MeetingProcessor {
         return result
     }
 
-    /// Transcribes existing audio again (a re-run). Writes `<base>.txt` next to it.
-    public func transcribe(audio first: URL, onEvent: @escaping (Event) -> Void = { _ in }) async -> Result {
+    /// Transcribes existing audio again (a re-run). Writes `<base>.txt` next to it and keeps the
+    /// one it replaces. `languages` is for this run only; nil goes by the settings.
+    public func transcribe(
+        audio first: URL, languages: SpeechPin? = nil, onEvent: @escaping (Event) -> Void = { _ in }
+    ) async -> Result {
+        let base = first.deletingLastPathComponent().appendingPathComponent(
+            RecordingFiles.baseName(of: first.deletingPathExtension().lastPathComponent))
+        let started = logStart("transcript", base: base, languages: languages)
+        let result = await transcribing(first, languages: languages, onEvent: onEvent)
+        logEnd("transcript", base: base, result, since: started)
+        return result
+    }
+
+    private func transcribing(
+        _ first: URL, languages: SpeechPin?, onEvent: @escaping (Event) -> Void
+    ) async -> Result {
         var result = Result()
         let parts = RecordingFiles.allParts(of: first.path).map { URL(fileURLWithPath: $0) }
         let name = RecordingFiles.baseName(of: first.deletingPathExtension().lastPathComponent)
-        let txt = first.deletingLastPathComponent().appendingPathComponent(name).appendingPathExtension("txt")
+        let base = first.deletingLastPathComponent().appendingPathComponent(name)
         do {
-            let transcriber = try await loadTranscriber()
+            let transcriber = try await loadTranscriber(languages: languages)
             let watch = watchProgress(transcriber, onEvent: onEvent)
             defer { watch.cancel() }
             let transcript = try await makePipeline(transcriber, onEvent: onEvent).transcribe(parts: parts)
-            try (transcript.formatted + "\n").write(to: txt, atomically: true, encoding: .utf8)
+            let kept = try RecordingPipeline.replaceTranscript(base: base, with: transcript)
             result.transcript = transcript.formatted
-            result.transcriptURL = txt
+            result.transcriptURL = base.appendingPathExtension("txt")
             result.notes = transcript.notes
+            if let kept { result.notes.append("The earlier transcript is kept as \(kept.lastPathComponent).") }
         } catch {
+            log?.write("transcription.failed", RunLog.fields(for: error))
             result.failure = "Transcription failed: \(error.localizedDescription)"
             result.failedStage = .transcribing
         }
@@ -357,6 +406,16 @@ public final class MeetingProcessor {
     /// their title and notes always stay (D-93).
     public func summarize(
         transcriptAt source: URL, keepEdits: Bool = true, onEvent: @escaping (Event) -> Void = { _ in }
+    ) async -> Result {
+        let base = source.deletingPathExtension()
+        let started = logStart("report", base: base, languages: nil)
+        let result = await summarizing(source, keepEdits: keepEdits, onEvent: onEvent)
+        logEnd("report", base: base, result, since: started)
+        return result
+    }
+
+    private func summarizing(
+        _ source: URL, keepEdits: Bool, onEvent: @escaping (Event) -> Void
     ) async -> Result {
         var result = Result()
         guard let text = try? String(contentsOf: source, encoding: .utf8) else {
@@ -395,7 +454,11 @@ public final class MeetingProcessor {
             result.notes += scenarios.warnings
             var pipeline = SummaryPipeline(
                 backend: backend, redaction: config.redactionEnabled, catalog: scenarios.catalog)
-            pipeline.onStep = { onEvent(.reportStep($0)) }
+            let log = self.log
+            pipeline.onStep = {
+                log?.write("report.step", ["step": .token(String(describing: $0))])
+                onEvent(.reportStep($0))
+            }
             let base = source.deletingPathExtension()
             // Notes (only when switched on, D-93), the group's context and pinned scenario (D-94).
             let inputs = ReportInputs.gather(base: base, catalog: scenarios.catalog)
@@ -416,22 +479,58 @@ public final class MeetingProcessor {
             result.reportJSON = written.json
             result.reportHTML = written.html
             result.reportMarkdown = written.markdown
+            log?.write(
+                "report.written",
+                [
+                    // Not the scenario: what kind of talk it was is the user's business.
+                    "reviewed": .flag(outcome.report.reviewed), "notices": .int(outcome.report.notices.count),
+                ])
         } catch {
+            log?.write("report.failed", RunLog.fields(for: error))
             result.failure = "The report failed: \(error.localizedDescription) The transcript is kept."
             result.failedStage = .writingReport
         }
     }
 
-    private func loadTranscriber() async throws -> Transcriber {
-        let transcriber = Transcriber(model: config.whisperModel, language: config.whisperLanguage)
+    private func loadTranscriber(languages: SpeechPin? = nil) async throws -> Transcriber {
+        let transcriber = Transcriber(model: config.whisperModel, pin: languages ?? config.speechPin)
+        let start = Date()
         try await transcriber.load()
+        log?.write(
+            "model.loaded",
+            [
+                "model": .token(config.whisperModel), "took_seconds": .seconds(Date().timeIntervalSince(start)),
+            ])
         return transcriber
+    }
+
+    private func logStart(_ kind: String, base: URL, languages: SpeechPin?) -> Date {
+        log?.write(
+            "job.start",
+            [
+                "job": .token(kind), "recording": RunLog.recording(base), "model": .token(config.whisperModel),
+                "pinned": .token((languages ?? config.speechPin)?.codes.joined(separator: "-") ?? "none"),
+                "echo_removal": .flag(config.aecEnabled), "route": .token(config.llmRoute.rawValue),
+                "redaction": .flag(config.redactionEnabled), "pid": .int(Int(getpid())),
+            ])
+        return Date()
+    }
+
+    private func logEnd(_ kind: String, base: URL, _ result: Result, since start: Date) {
+        log?.write(
+            "job.end",
+            [
+                "job": .token(kind), "recording": RunLog.recording(base), "ok": .flag(result.failure == nil),
+                "failed_stage": .token(result.failedStage?.rawValue ?? "none"),
+                "notes": .int(result.notes.count), "took_seconds": .seconds(Date().timeIntervalSince(start)),
+            ])
     }
 
     private func makePipeline(_ transcriber: Transcriber, onEvent: @escaping (Event) -> Void) -> RecordingPipeline {
         var pipeline = RecordingPipeline(
             transcriber: transcriber, detector: SpeakerKitDetector(), removeEcho: config.aecEnabled)
         pipeline.keepEchoDebugAudio = config.aecDebugAudio
+        pipeline.log = log
         pipeline.onStage = { onEvent(.stage($0, part: $1, parts: $2)) }
         return pipeline
     }

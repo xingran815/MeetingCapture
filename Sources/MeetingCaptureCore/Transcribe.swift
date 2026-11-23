@@ -13,24 +13,28 @@ import WhisperKit
 final class Transcriber {
 
     let modelName: String
-    let language: String?
+    /// The languages the user chose, or nil to detect. `.en` models ignore it.
+    let pin: SpeechPin?
     let modelFolder: String?
     private var pipe: WhisperKit?
+    private let phraseProgress = PhraseProgress()
 
-    /// `language` is a 2-letter code like "en" or "zh". Pass nil to let
-    /// WhisperKit auto-detect via a one-shot detection pass (`detectLanguage:
-    /// true`). `.en` models ignore both — they're English-only.
     /// `modelFolder` loads an already-downloaded model and skips the download.
-    init(model: String, language: String? = nil, modelFolder: String? = nil) {
+    init(model: String, pin: SpeechPin? = nil, modelFolder: String? = nil) {
         self.modelName = model
-        self.language = language
+        self.pin = pin
         self.modelFolder = modelFolder
     }
 
-    /// How far the current file's transcription is, 0…1, as WhisperKit reports it.
-    var fractionCompleted: Double { pipe?.progress.fractionCompleted ?? 0 }
+    /// How far the current file's transcription is, 0…1, as WhisperKit reports it. Phrase by
+    /// phrase it would start over each time, so then it's the phrases done.
+    var fractionCompleted: Double { phraseProgress.value ?? pipe?.progress.fractionCompleted ?? 0 }
 
-    private var isMultilingual: Bool { !modelName.contains(".en") }
+    var isMultilingual: Bool { !modelName.contains(".en") }
+
+    private static let notLoaded = NSError(
+        domain: "Transcriber", code: -1,
+        userInfo: [NSLocalizedDescriptionKey: "Transcriber.load() was not called"])
 
     func load() async throws {
         let t0 = Date()
@@ -61,74 +65,36 @@ final class Transcriber {
         var words: [Word] = []
     }
 
-    func transcribe(wavPath: String) async throws -> (text: String, segments: [Segment]) {
-        guard let pipe else {
-            throw NSError(
-                domain: "Transcriber", code: -1,
-                userInfo: [NSLocalizedDescriptionKey: "Transcriber.load() was not called"]
-            )
-        }
+    func transcribe(
+        wavPath: String, in chosen: String? = nil
+    ) async throws -> (text: String, segments: [Segment]) {
+        guard let pipe else { throw Self.notLoaded }
 
         let t0 = Date()
         print("📝  Transcribing \(wavPath)…")
 
-        // Resolve the language to pin. For multilingual models with no
-        // user-supplied language, run a one-shot detection pass *before* the
-        // main transcribe call. Doing detection in-line via
-        // `DecodingOptions.detectLanguage = true` interacts badly with VAD
-        // chunking and tends to drop the first chunk's content.
-        var resolvedLanguage = language
-        if isMultilingual && resolvedLanguage == nil {
-            if let detected = await detectLanguage(pipe: pipe, audioPath: wavPath) {
-                resolvedLanguage = detected
-            }
-            // If detection failed, fall through with language = nil and let
-            // DecodingOptions.detectLanguage = true handle it (degraded path).
+        if isMultilingual, let pin, pin.second != nil,
+            let segments = try await transcribeByPhrase(wavPath: wavPath, languages: pin.codes, with: pipe)
+        {
+            print(String(format: "   done in %.1fs (%d segments)", Date().timeIntervalSince(t0), segments.count))
+            return (segments.map(\.text).joined(separator: " "), segments)
         }
+
+        // The pin wins, then the language the caller chose for this track (`detectLanguage`, run
+        // before this). Detection inside the call is the last resort: with VAD chunking it
+        // dropped the first chunk's content.
+        let resolvedLanguage = pin?.main ?? chosen
 
         if isMultilingual {
             print("   language: \(resolvedLanguage ?? "auto-detect (in-line)")")
         }
 
-        // One decoding setup for every model, with WhisperKit's VAD chunking off.
-        //
-        // - VAD chunking silently lost speech after silence on `.en` models: a short
-        //   sentence after 6, 60 or 120 s of silence came back empty. Mixed recordings
-        //   rarely hit that, but a separated track is mostly silence. On Chinese with
-        //   the multilingual model, VAD returned zero segments.
-        // - The default quality thresholds are tuned on English and reject valid CJK,
-        //   Turkish, Arabic, Thai, Hindi and Vietnamese output, so they're off.
-        //
-        // Measured on 30 min of real English speech with `.en`: 3,179 words with VAD,
-        // 3,148 with this setup. An earlier 22 s dropout at a 30 s window boundary was
-        // the reason for VAD. It isn't proven gone: with `logProbThreshold` off, any
-        // window scored as no speech is skipped whole, however confident the words, and
-        // that may explain the 29 s gap in dev/evidence/2026-11-06-m3-real-audio.md.
-        //
-        // `usePrefillPrompt: true` ensures the language token reaches the decoder.
-        let options = DecodingOptions(
-            task: .transcribe,
-            language: isMultilingual ? resolvedLanguage : nil,
-            usePrefillPrompt: true,
-            detectLanguage: isMultilingual && resolvedLanguage == nil,
-            wordTimestamps: true,
-            compressionRatioThreshold: nil,
-            logProbThreshold: nil,
-            firstTokenLogProbThreshold: nil,
-            chunkingStrategy: ChunkingStrategy.none
-        )
-
+        let options = decodingOptions(language: isMultilingual ? resolvedLanguage : nil)
         let results = try await pipe.transcribe(audioPath: wavPath, decodeOptions: options)
         let dt = Date().timeIntervalSince(t0)
 
         let text = results.map(\.text).joined(separator: " ")
-        let segments: [Segment] = results.flatMap { r in
-            r.segments.map {
-                Segment(
-                    start: Double($0.start), end: Double($0.end), text: $0.text,
-                    words: ($0.words ?? []).map { Word(start: Double($0.start), end: Double($0.end), text: $0.word) })
-            }
-        }
+        let segments = results.flatMap(\.segments).map { Self.segment($0) }
 
         print(String(format: "   done in %.1fs (%d segments)", dt, segments.count))
 
@@ -139,23 +105,138 @@ final class Transcriber {
         return (text, segments)
     }
 
-    /// Best-effort language detection. Returns nil on any failure so the
-    /// caller can fall back to in-line detection.
+    /// One decoding setup for every model, with WhisperKit's VAD chunking off.
+    ///
+    /// - VAD chunking silently lost speech after silence on `.en` models: a short
+    ///   sentence after 6, 60 or 120 s of silence came back empty. Mixed recordings
+    ///   rarely hit that, but a separated track is mostly silence. On Chinese with
+    ///   the multilingual model, VAD returned zero segments.
+    /// - The two log-probability thresholds are tuned on English and reject valid CJK,
+    ///   Turkish, Arabic, Thai, Hindi and Vietnamese output, so they're off.
+    /// - The compression ratio threshold is on again (D-110). It's the repeat guard: text that
+    ///   packs better than 2.4 to 1 is a loop, and is decoded again a little warmer. It was off with
+    ///   the others, and then one stuck phrase filled whole windows. On short spoken Chinese,
+    ///   Japanese, Turkish, Korean, Thai and Hindi it changed nothing except where the
+    ///   output had looped.
+    ///
+    /// Measured on 30 min of real English speech with `.en`: 3,179 words with VAD,
+    /// 3,148 with VAD off and all three thresholds off. An earlier 22 s dropout at a 30 s window
+    /// boundary was the reason for VAD. It isn't proven gone.
+    ///
+    /// `usePrefillPrompt: true` ensures the language token reaches the decoder.
+    private func decodingOptions(language: String?) -> DecodingOptions {
+        DecodingOptions(
+            task: .transcribe,
+            language: language,
+            usePrefillPrompt: true,
+            detectLanguage: isMultilingual && language == nil,
+            wordTimestamps: true,
+            compressionRatioThreshold: Self.repeatGuard,
+            logProbThreshold: nil,
+            firstTokenLogProbThreshold: nil,
+            chunkingStrategy: ChunkingStrategy.none
+        )
+    }
+
+    /// Whisper's own default.
+    static let repeatGuard: Float = 2.4
+
+    private static func segment(_ s: TranscriptionSegment, offset: Double = 0) -> Segment {
+        Segment(
+            start: Double(s.start) + offset, end: Double(s.end) + offset, text: s.text,
+            words: (s.words ?? []).map {
+                Word(start: Double($0.start) + offset, end: Double($0.end) + offset, text: $0.word)
+            })
+    }
+
+    // MARK: Two languages
+
+    /// Decodes each phrase once per language and keeps the version the model is surer of.
+    ///
+    /// On a Turkish lesson taught in German this kept both languages, where one language for the
+    /// track translated or bent the other, whichever was pinned (M10). It costs about twice the time.
+    /// Nil when no phrase stands out, and then the whole track is transcribed in the main language.
+    private func transcribeByPhrase(
+        wavPath: String, languages: [String], with pipe: WhisperKit
+    ) async throws -> [Segment]? {
+        let samples = try AudioProcessor.loadAudioAsFloatArray(fromPath: wavPath)
+        let phrases = SpeechPhrases.find(in: samples, rate: WhisperKit.sampleRate)
+        guard !phrases.isEmpty else { return nil }
+        print("   languages: \(languages.joined(separator: " and ")), \(phrases.count) phrases")
+        phraseProgress.start(total: phrases.count)
+        defer { phraseProgress.stop() }
+        var segments: [Segment] = []
+        for phrase in phrases {
+            try Task.checkCancellation()
+            var best: (score: Double, segments: [Segment])?
+            for language in languages {
+                var options = decodingOptions(language: language)
+                // WhisperKit skips the last second of what it's given, and a phrase can be shorter.
+                options.windowClipTime = 0
+                let decoded = try await pipe.transcribe(
+                    audioArray: Array(samples[phrase]), decodeOptions: options
+                ).flatMap(\.segments)
+                guard let score = Self.sureness(decoded.map { (Double($0.avgLogprob), $0.tokens.count) }) else {
+                    continue
+                }
+                // The first language wins a tie.
+                if best == nil || score > best!.score {
+                    let offset = Double(phrase.lowerBound) / Double(WhisperKit.sampleRate)
+                    best = (score, decoded.map { Self.segment($0, offset: offset) })
+                }
+            }
+            let end = Double(phrase.upperBound) / Double(WhisperKit.sampleRate)
+            if let best { segments += Self.clip(best.segments, to: end) }
+            phraseProgress.advance()
+        }
+        return segments
+    }
+
+    /// The mean log probability over all tokens, or nil for nothing decoded.
+    static func sureness(_ segments: [(logprob: Double, tokens: Int)]) -> Double? {
+        let tokens = segments.reduce(0) { $0 + $1.tokens }
+        guard tokens > 0 else { return nil }
+        return segments.reduce(0) { $0 + $1.logprob * Double($1.tokens) } / Double(tokens)
+    }
+
+    /// Whisper hears a phrase padded to 30 s, and sometimes writes something in the padding.
+    /// What starts after `end` was never spoken there.
+    static func clip(_ segments: [Segment], to end: Double) -> [Segment] {
+        segments.filter { $0.start < end }.map { segment in
+            Segment(
+                start: segment.start, end: min(segment.end, end), text: segment.text,
+                words: segment.words.map {
+                    Word(start: min($0.start, end), end: min($0.end, end), text: $0.text)
+                })
+        }
+    }
+
+    /// What language a file is in, and how sure that is. Nil for an English-only model, or if
+    /// detection failed, and then the decoder detects in-line.
     ///
     /// Finding from the deep review: WhisperKit listens to the first 30 s only, and
     /// on a mic track that's often just room noise, which came back as Welsh and took
-    /// the English speech after it with it. So this listens where the track is loudest.
-    private func detectLanguage(pipe: WhisperKit, audioPath: String) async -> String? {
+    /// the English speech after it with it. So this listens where the track is loudest,
+    /// in up to three places, because one window can be mostly another language.
+    func detectLanguage(wavPath: String) async -> LanguageGuess? {
+        guard isMultilingual, let pipe else { return nil }
         do {
-            let samples = try AudioProcessor.loadAudioAsFloatArray(fromPath: audioPath)
-            let window = Self.loudestWindow(in: samples, length: Self.detectionWindow, step: WhisperKit.sampleRate)
-            let result = try await pipe.detectLangauge(audioArray: Array(samples[window]))
-            print(
-                String(
-                    format: "🌐  Detected language: %@ (%.2f)", result.language, result.langProbs[result.language] ?? 0))
-            return result.language
+            let samples = try AudioProcessor.loadAudioAsFloatArray(fromPath: wavPath)
+            var guesses: [LanguageGuess] = []
+            for window in Self.loudestWindows(
+                in: samples, length: Self.detectionWindow, step: WhisperKit.sampleRate, count: 3)
+            {
+                let heard = try await pipe.detectLangauge(audioArray: Array(samples[window]))
+                // WhisperKit calls it a probability, but it's the log of one.
+                guard let log = heard.langProbs[heard.language] else { continue }
+                guesses.append(LanguageGuess(code: heard.language, probability: min(1, Double(exp(log)))))
+            }
+            let guess = SpeechLanguage.combine(guesses)
+            if let guess {
+                print(String(format: "🌐  Detected language: %@ (%.0f%%)", guess.code, guess.probability * 100))
+            }
+            return guess
         } catch {
-            // Older WhisperKit versions used a different method name.
             return nil
         }
     }
@@ -184,6 +265,26 @@ final class Transcriber {
         return bestStart..<(bestStart + length)
     }
 
+    /// Up to `count` windows, loudest first, that don't overlap. A window under a tenth of the
+    /// loudest one's energy is left out: it's mostly silence, and silence has no language.
+    static func loudestWindows(in samples: [Float], length: Int, step: Int, count: Int) -> [Range<Int>] {
+        let first = loudestWindow(in: samples, length: length, step: step)
+        guard !first.isEmpty else { return [] }
+        func energy(_ range: Range<Int>) -> Float { samples[range].reduce(0) { $0 + $1 * $1 } }
+        let floor = energy(first) / 10
+        var chosen = [first]
+        var rest = samples
+        while chosen.count < count {
+            for range in chosen { rest.replaceSubrange(range, with: repeatElement(0, count: range.count)) }
+            let next = loudestWindow(in: rest, length: length, step: step)
+            guard next.count == length, !chosen.contains(where: { $0.overlaps(next) }), energy(next) > floor else {
+                break
+            }
+            chosen.append(next)
+        }
+        return chosen
+    }
+
     /// Strip Whisper special tokens (`<|startoftranscript|>`, `<|12.34|>`, …) from segment text.
     static func cleanSegmentText(_ s: String) -> String {
         let stripped = s.replacingOccurrences(
@@ -193,4 +294,21 @@ final class Transcriber {
         )
         return stripped.trimmingCharacters(in: .whitespaces)
     }
+}
+
+/// Phrases done, read from the thread that shows progress. Nil when not going by phrase.
+private final class PhraseProgress: @unchecked Sendable {
+    private let lock = NSLock()
+    private var total = 0
+    private var done = 0
+
+    var value: Double? { lock.withLock { total > 0 ? Double(done) / Double(total) : nil } }
+    func start(total: Int) {
+        lock.withLock {
+            self.total = total
+            done = 0
+        }
+    }
+    func advance() { lock.withLock { done += 1 } }
+    func stop() { lock.withLock { total = 0 } }
 }

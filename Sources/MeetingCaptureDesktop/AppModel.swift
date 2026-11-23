@@ -443,14 +443,24 @@ final class AppModel {
         }
     }
 
-    func transcribeAgain(_ entry: LibraryEntry) {
+    /// `languages` is for this run only; nil goes by the settings.
+    func transcribeAgain(_ entry: LibraryEntry, languages: SpeechPin? = nil) {
         guard let first = entry.audioFiles.first else { return }
         startJob(
             kind: .transcript, base: entry.base, title: entry.topic ?? Self.title(for: entry.base),
             stages: [.removingEcho, .transcribing, .labellingSpeakers]
         ) { onEvent in
-            await MeetingProcessor().transcribe(audio: first, onEvent: onEvent)
+            await MeetingProcessor().transcribe(audio: first, languages: languages, onEvent: onEvent)
         }
+    }
+
+    /// An English-only speech model has no other language to run in.
+    var canChooseLanguage: Bool { !settings.whisperModel.contains(".en") }
+
+    func showLog() {
+        let folder = RunLog.defaultFolder
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(folder)
     }
 
     func writeReportAgain(_ entry: LibraryEntry, keepEdits: Bool = true) {

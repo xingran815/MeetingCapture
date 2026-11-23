@@ -80,6 +80,31 @@ private struct GeneralSettings: View {
                     ).tag(m.id)
                 }
             }
+            Picker("Speech language", selection: $model.settings.whisperLanguage) {
+                Text("Detect it").tag(String?.none)
+                ForEach(languageChoices(with: model.settings.whisperLanguage)) {
+                    Text($0.title()).tag(String?.some($0.code))
+                }
+            }
+            .disabled(!model.canChooseLanguage)
+            .onChange(of: model.settings.whisperLanguage) { _, main in
+                // The second picker doesn't offer the main language, so it can't keep it either.
+                if main == model.settings.whisperSecondLanguage { model.settings.whisperSecondLanguage = nil }
+            }
+            if let main = model.settings.whisperLanguage {
+                Picker("Also spoken", selection: $model.settings.whisperSecondLanguage) {
+                    Text("Nothing else").tag(String?.none)
+                    ForEach(languageChoices(with: model.settings.whisperSecondLanguage)) {
+                        if $0.code != main { Text($0.title()).tag(String?.some($0.code)) }
+                    }
+                }
+                .disabled(!model.canChooseLanguage)
+            }
+            Text(
+                "Detecting can go wrong when a call mixes languages. Choose both and each phrase is heard in "
+                    + "both, which takes about twice as long."
+            )
+            .font(.mono(11.5)).foregroundStyle(.secondary)
             if !ModelStore.hasWhisperModel(model.settings.whisperModel) {
                 Text("This model isn't downloaded yet; it downloads before the next transcript.")
                     .font(.mono(11.5)).foregroundStyle(theme.amber)
@@ -104,6 +129,15 @@ private struct GeneralSettings: View {
             : WhisperModelCatalog.models
     }
 
+    /// The common ones, plus whatever the terminal saved if it's another.
+    private func languageChoices(with saved: String?) -> [SpeechLanguageChoice] {
+        let common = SpeechLanguageChoice.common
+        guard let code = saved, !common.contains(where: { $0.code == code }) else {
+            return common
+        }
+        return common + [SpeechLanguageChoice(code: code)]
+    }
+
     private func chooseFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -114,6 +148,27 @@ private struct GeneralSettings: View {
             let home = NSHomeDirectory()
             model.settings.outputDirectory =
                 url.path.hasPrefix(home + "/") ? "~" + url.path.dropFirst(home.count) : url.path
+        }
+    }
+}
+
+/// Transcribe again in one or two languages chosen for that run only (M10).
+struct TranscribeInMenu: View {
+    let run: (SpeechPin) -> Void
+
+    var body: some View {
+        Menu("Transcribe Again In") {
+            ForEach(SpeechLanguageChoice.common) { main in
+                Menu(main.title()) {
+                    Button("Only \(main.title())") { run(SpeechPin(main.code)) }
+                    Divider()
+                    ForEach(SpeechLanguageChoice.common.filter { $0 != main }) { second in
+                        Button("\(main.title()) and \(second.title())") {
+                            run(SpeechPin(main.code, second: second.code))
+                        }
+                    }
+                }
+            }
         }
     }
 }

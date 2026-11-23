@@ -47,6 +47,11 @@ struct MeetingCaptureDesktopApp: App {
                 Divider()
                 Button("Transcribe Again") { if let e = model.selectedEntry { model.transcribeAgain(e) } }
                     .disabled(model.selectedEntry?.audioFiles.isEmpty ?? true || model.isProcessing)
+                TranscribeInMenu { languages in
+                    if let e = model.selectedEntry { model.transcribeAgain(e, languages: languages) }
+                }
+                .disabled(
+                    model.selectedEntry?.audioFiles.isEmpty ?? true || model.isProcessing || !model.canChooseLanguage)
                 Button("Write the Report Again") { notebook?.writeAgain() }
                     .disabled(!(model.selectedEntry?.hasTranscript ?? false) || model.isProcessing || notebook == nil)
                 Divider()
@@ -59,6 +64,9 @@ struct MeetingCaptureDesktopApp: App {
                 Button("Move to Trash…") { notebook?.trash?() }
                     .keyboardShortcut(.delete, modifiers: .command)
                     .disabled(notebook?.trash == nil)
+            }
+            CommandGroup(after: .help) {
+                Button("Show Log in Finder") { model.showLog() }
             }
             CommandGroup(after: .sidebar) {
                 Button("Reload Library") { model.reload() }

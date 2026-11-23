@@ -18,6 +18,8 @@ struct Config: Codable, Equatable {
     var whisperModel: String = "openai_whisper-small"
     /// 2-letter language hint (e.g. "en", "zh"). nil = auto-detect (only safe for `.en` models).
     var whisperLanguage: String? = nil
+    /// A second language spoken in the same recordings, used only with `whisperLanguage`.
+    var whisperSecondLanguage: String? = nil
     var defaultDurationMinutes: Int = 480
     var outputDirectory: String = "~/Documents/MeetingCapture"
     var autoTranscribe: Bool = true
@@ -90,7 +92,7 @@ struct Config: Codable, Equatable {
 
     // Custom decoder provides defaults for missing keys (backward compat).
     enum CodingKeys: String, CodingKey {
-        case whisperModel, whisperLanguage, defaultDurationMinutes, outputDirectory
+        case whisperModel, whisperLanguage, whisperSecondLanguage, defaultDurationMinutes, outputDirectory
         case autoTranscribe, autoSummarize, aecEnabled, aecDebugAudio, micEnabled
         case enabledMeetingAppIDs, knownMeetingAppIDs
         case captureAllAudio
@@ -116,6 +118,7 @@ struct Config: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         whisperModel = try c.decodeIfPresent(String.self, forKey: .whisperModel) ?? "openai_whisper-small"
         whisperLanguage = try c.decodeIfPresent(String.self, forKey: .whisperLanguage)
+        whisperSecondLanguage = try c.decodeIfPresent(String.self, forKey: .whisperSecondLanguage)
         defaultDurationMinutes = try c.decodeIfPresent(Int.self, forKey: .defaultDurationMinutes) ?? 480
         outputDirectory = try c.decodeIfPresent(String.self, forKey: .outputDirectory) ?? "~/Documents/MeetingCapture"
         autoTranscribe = try c.decodeIfPresent(Bool.self, forKey: .autoTranscribe) ?? true
@@ -189,6 +192,9 @@ struct Config: Codable, Equatable {
             selectedLLMProfileID = ""
         }
     }
+
+    /// The languages to transcribe in, or nil to detect.
+    var speechPin: SpeechPin? { SpeechPin(main: whisperLanguage, second: whisperSecondLanguage) }
 
     static var path: URL {
         AppHome.url()

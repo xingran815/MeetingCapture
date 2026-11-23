@@ -7,7 +7,23 @@ import WhisperKit
 // The WAV is the source because that guarantees no quality loss.
 
 protocol SpeechTranscribing: AnyObject {
+    /// Such as `openai_whisper-small`, for the record.
+    var modelID: String? { get }
+    /// The languages the user chose, which every track then uses.
+    var pinnedLanguages: [String] { get }
+    func detectLanguage(path: String) async -> LanguageGuess?
+    /// `language` is the one chosen for this track; nil leaves it to the transcriber.
+    func transcribeSegments(path: String, language: String?) async throws -> [Transcriber.Segment]
     func transcribeSegments(path: String) async throws -> [Transcriber.Segment]
+}
+
+extension SpeechTranscribing {
+    var modelID: String? { nil }
+    var pinnedLanguages: [String] { [] }
+    func detectLanguage(path: String) async -> LanguageGuess? { nil }
+    func transcribeSegments(path: String, language: String?) async throws -> [Transcriber.Segment] {
+        try await transcribeSegments(path: path)
+    }
 }
 
 protocol SpeakerDetecting: AnyObject {
@@ -16,6 +32,12 @@ protocol SpeakerDetecting: AnyObject {
 
 @available(macOS 14.0, *)
 extension Transcriber: SpeechTranscribing {
+    var modelID: String? { modelName }
+    var pinnedLanguages: [String] { isMultilingual ? pin?.codes ?? [] : ["en"] }
+    func detectLanguage(path: String) async -> LanguageGuess? { await detectLanguage(wavPath: path) }
+    func transcribeSegments(path: String, language: String?) async throws -> [Segment] {
+        try await transcribe(wavPath: path, in: language).segments
+    }
     func transcribeSegments(path: String) async throws -> [Segment] {
         try await transcribe(wavPath: path).segments
     }
@@ -77,6 +99,8 @@ struct RecordingPipeline {
         var leftOutLines: [String] = []
         /// Each cleaned part's mic before and after echo removal, if the debug copies were asked for.
         var echoDebugAudio: [URL] = []
+        /// The model and languages it came from, for the sidecar.
+        var transcribedWith: RecordingSidecar.TranscribedWith?
         var formatted: String { SpeakerLabels.format(segments) }
     }
 
@@ -91,6 +115,8 @@ struct RecordingPipeline {
     /// Told as each stage starts, with the part number (1-based) and the part count.
     /// The app shows it; the terminal leaves it nil.
     var onStage: ((ProcessingStage, Int, Int) -> Void)? = nil
+    /// Where this run's details go, for looking into a bad transcript later. Nil logs nothing.
+    var log: RunLog? = nil
 
     /// Transcribes every part of a recording. A part with a silent track skips it,
     /// which is how a recording with the mic off ends up with no `You` label.
@@ -120,6 +146,9 @@ struct RecordingPipeline {
         var pendingClean: [(mic: URL, system: URL, to: URL)] = []
         var pendingDebug: [(from: URL, to: URL)] = []
         var echoDebugAudio: [URL] = []
+        // Languages heard for sure in earlier parts, for a part that can't tell.
+        var known: [LanguageGuess] = []
+        var languagesUsed: [String] = []
         for (index, part) in parts.enumerated() {
             // A crashed WAV reads as empty until its header is repaired. Nothing else
             // about the file changes, and a healthy one isn't touched.
@@ -139,35 +168,69 @@ struct RecordingPipeline {
                         + "lines from it may be invented. This recording's audio won't be deleted automatically, "
                         + "so you can check them against it.")
             }
+            // The mic as it'll be transcribed, and what echo removal knows about it.
+            var micSource = tracks.mic
+            var evidence: EchoEvidence?
+            var echo = "off"
+            let echoStart = Date()
             if let url = tracks.mic {
-                var source = url
-                var evidence: EchoEvidence?
                 if removeEcho, let system = tracks.system {
                     onStage?(.removingEcho, index + 1, parts.count)
                     do {
                         let cleaned = work.appendingPathComponent(UUID().uuidString + ".wav")
                         if let result = try EchoRemover.clean(mic: url, system: system, to: cleaned) {
-                            source = result.cleaned
+                            micSource = result.cleaned
+                            echo = "removed"
                             evidence = result.evidence
                             if result.lagMoved {
                                 notes.append(
                                     "\(part.lastPathComponent): the delay between the tracks moved during this part, "
                                         + "so some of the other side's voice may remain under You.")
                             }
-                        } else if tracks.soundsLikeNoise.isEmpty {
+                        } else {
+                            echo = "none_found"
+                        }
+                        if echo == "none_found", tracks.soundsLikeNoise.isEmpty {
                             // A noise track has its own note, and wouldn't show an echo anyway.
                             notes.append(
                                 "\(part.lastPathComponent): no echo could be measured between the tracks, "
                                     + "so the mic was used as recorded, and its lines may include the other side.")
                         }
                     } catch {
+                        echo = "failed"
+                        log?.write("echo.failed", RunLog.fields(for: error))
                         notes.append(
                             "\(part.lastPathComponent): echo removal failed, so the raw mic was transcribed, "
                                 + "and its lines may include the other side: \(error.localizedDescription)")
                     }
                 }
-                onStage?(.transcribing, index + 1, parts.count)
-                mic = SpeakerLabels.labelMic(try await transcriber.transcribeSegments(path: source.path))
+            }
+            log?.write(
+                "part",
+                [
+                    "recording": RunLog.recording(
+                        part.deletingLastPathComponent().appendingPathComponent(
+                            RecordingFiles.baseName(of: part.deletingPathExtension().lastPathComponent))),
+                    "model": .token(transcriber.modelID ?? "none"),
+                    "part": .int(index + 1), "parts": .int(parts.count), "echo": .token(echo),
+                    "echo_seconds": .seconds(Date().timeIntervalSince(echoStart)),
+                    "audio_seconds": .seconds(RecordingFiles.duration(ofAudioAt: part.path) ?? -1),
+                    "source": .token(part.pathExtension.lowercased()),
+                    "noise_tracks": .int(tracks.soundsLikeNoise.count),
+                ])
+
+            // Both tracks are heard before either is transcribed, so a sure one can help the other.
+            if micSource != nil || tracks.system != nil { onStage?(.transcribing, index + 1, parts.count) }
+            let languages = await chooseLanguages(mic: micSource, system: tracks.system, known: &known)
+            notes += languages.notes.map { "\(part.lastPathComponent): \($0)" }
+            for (url, code) in [(micSource, languages.mic.code), (tracks.system, languages.system.code)] {
+                let pinned = transcriber.pinnedLanguages
+                for code in pinned.isEmpty ? [code].compactMap({ $0 }) : pinned
+                where url != nil && !languagesUsed.contains(code) { languagesUsed.append(code) }
+            }
+            if let url = tracks.mic, let source = micSource {
+                mic = SpeakerLabels.labelMic(
+                    try await transcribe(source, track: "mic", in: languages.mic, part: index + 1, notes: &notes))
                 if let evidence {
                     let dropped = mic.filter { evidence.looksLikeEcho(start: $0.start, end: $0.end) }
                     let kept = mic.filter { !evidence.looksLikeEcho(start: $0.start, end: $0.end) }
@@ -192,18 +255,26 @@ struct RecordingPipeline {
             }
             if let url = tracks.system {
                 onStage?(.transcribing, index + 1, parts.count)
-                let segments = try await transcriber.transcribeSegments(path: url.path)
+                let segments = try await transcribe(
+                    url, track: "system", in: languages.system, part: index + 1, notes: &notes)
                 var turns: [SpeakerTurn] = []
                 if let detector {
                     onStage?(.labellingSpeakers, index + 1, parts.count)
                     do {
                         turns = try await detector.detectTurns(path: url.path)
                     } catch {
+                        log?.write("speakers.failed", RunLog.fields(for: error))
                         notes.append(
                             "Speaker detection failed, so the other side is labelled Others: \(error.localizedDescription)"
                         )
                     }
                 }
+                log?.write(
+                    "speakers",
+                    [
+                        "part": .int(index + 1), "turns": .int(turns.count),
+                        "speakers": .int(Set(turns.map(\.speaker)).count),
+                    ])
                 system = SpeakerLabels.label(segments, turns: turns)
                 detectedSpeakers = detectedSpeakers || !turns.isEmpty
                 if index > 0 {
@@ -269,7 +340,95 @@ struct RecordingPipeline {
         }
         return Transcript(
             segments: all, notes: notes, hasDoubtfulTrack: hasDoubtfulTrack, cleanedAudio: cleanedAudio,
-            leftOutLines: leftOutLines, echoDebugAudio: echoDebugAudio)
+            leftOutLines: leftOutLines, echoDebugAudio: echoDebugAudio,
+            transcribedWith: transcriber.modelID.map {
+                RecordingSidecar.TranscribedWith(model: $0, languages: languagesUsed, at: Date())
+            })
+    }
+
+    /// The language for each track of one part (M10). A pin skips detection.
+    private func chooseLanguages(
+        mic: URL?, system: URL?, known: inout [LanguageGuess]
+    ) async -> (mic: SpeechLanguage.Choice, system: SpeechLanguage.Choice, notes: [String]) {
+        if let pinned = transcriber.pinnedLanguages.first {
+            let choice = SpeechLanguage.Choice(code: pinned, source: .pinned)
+            return (choice, choice, [])
+        }
+        let heardMic = mic == nil ? nil : await transcriber.detectLanguage(path: mic!.path)
+        let heardSystem = system == nil ? nil : await transcriber.detectLanguage(path: system!.path)
+        let choice = SpeechLanguage.choose(mic: heardMic, system: heardSystem, known: known)
+        known += [heardMic, heardSystem].compactMap { $0 }.filter { $0.probability >= SpeechLanguage.confident }
+        var notes: [String] = []
+        for (track, url, heard, chosen) in [
+            ("mic", mic, heardMic, choice.mic), ("system", system, heardSystem, choice.system),
+        ] where url != nil {
+            log?.write(
+                "language",
+                [
+                    "track": .token(track), "heard": .token(heard?.code ?? "none"),
+                    "sure": .share(heard?.probability ?? 0), "used": .token(chosen.code ?? "auto"),
+                    "why": .token(chosen.source.rawValue),
+                ])
+            // Nothing to say when a track borrowed the language it guessed anyway.
+            guard let used = chosen.code, chosen.source == .borrowed || chosen.source == .unsure,
+                chosen.source == .unsure || heard?.code != used
+            else { continue }
+            let name = track == "mic" ? "your mic" : "the other side"
+            let percent = Int(((heard?.probability ?? 0) * 100).rounded())
+            let guess = heard.map { "best guess \($0.code), \(percent)% sure" } ?? "no guess"
+            let reason =
+                chosen.source == .borrowed ? "\(used), as elsewhere in this recording" : "\(used), the likeliest"
+            notes.append(
+                "the language of \(name) wasn't clear (\(guess)), so it was transcribed as \(reason). "
+                    + "If that's wrong, transcribe again in the right language.")
+        }
+        return (choice.mic, choice.system, notes)
+    }
+
+    private func transcribe(
+        _ url: URL, track: String, in language: SpeechLanguage.Choice, part: Int, notes: inout [String]
+    ) async throws -> [Transcriber.Segment] {
+        let start = Date()
+        let segments: [Transcriber.Segment]
+        do {
+            segments = try await transcriber.transcribeSegments(path: url.path, language: language.code)
+        } catch {
+            log?.write("track.failed", RunLog.fields(for: error).merging(["track": .token(track)]) { a, _ in a })
+            throw error
+        }
+        let repeats = Self.repeatedLines(segments)
+        log?.write(
+            "track",
+            [
+                "part": .int(part), "track": .token(track),
+                "language": .token(
+                    transcriber.pinnedLanguages.isEmpty
+                        ? language.code ?? "auto" : transcriber.pinnedLanguages.joined(separator: "-")),
+                "why": .token(language.source.rawValue), "lines": .int(segments.count),
+                "repeated": .int(repeats), "took_seconds": .seconds(Date().timeIntervalSince(start)),
+            ])
+        if repeats >= Self.repeatsWorthSaying {
+            let name = track == "mic" ? "your mic's" : "the other side's"
+            notes.append(
+                "Part \(part): \(repeats) of \(name) lines repeat an earlier line word for word, which is often the "
+                    + "speech model looping rather than someone saying it again. Check them against the audio.")
+        }
+        return segments
+    }
+
+    /// Fewer than this can be real: a teacher or a chorus repeats itself.
+    static let repeatsWorthSaying = 4
+
+    /// Lines of four words or more that are the same as an earlier one of this track.
+    static func repeatedLines(_ segments: [Transcriber.Segment]) -> Int {
+        var seen: Set<String> = []
+        var repeats = 0
+        for segment in segments {
+            let words = Transcriber.cleanSegmentText(segment.text).lowercased().split { !$0.isLetter && !$0.isNumber }
+            guard words.count >= 4 || words.joined().count >= 12 else { continue }
+            if !seen.insert(words.joined(separator: " ")).inserted { repeats += 1 }
+        }
+        return repeats
     }
 
     private static func clock(_ seconds: Double) -> String {
@@ -320,6 +479,25 @@ struct RecordingPipeline {
         return (kept, files)
     }
 
+    /// Writes a re-run's transcript to `<base>.txt`, keeping the one it replaces, and updates what
+    /// the sidecar says about it. Returns the kept copy, if there was one to keep.
+    ///
+    /// Nothing about the audio changes, so `transcribedAt`, which retention counts from, stays.
+    @discardableResult
+    static func replaceTranscript(base: URL, with transcript: Transcript) throws -> URL? {
+        let text = transcript.formatted + "\n"
+        let kept = try TranscriptHistory.keep(base: base, replacedBy: text)
+        try text.write(to: base.appendingPathExtension("txt"), atomically: true, encoding: .utf8)
+        let sidecarURL = RecordingSidecar.url(forBase: base)
+        if var sidecar = RecordingSidecar.load(at: sidecarURL), sidecar.state == .processed {
+            sidecar.transcribedWith = transcript.transcribedWith
+            sidecar.leftOutLines = transcript.leftOutLines
+            // The transcript is already saved; this is only a record of it.
+            try? sidecar.save(to: sidecarURL)
+        }
+        return kept
+    }
+
     /// Finishes a new recording. If transcription fails, the WAVs stay and the
     /// sidecar still says `recording`, so the next launch offers it again.
     ///
@@ -334,6 +512,8 @@ struct RecordingPipeline {
         var transcript: Transcript?
         if let pipeline {
             let result = try await pipeline.transcribe(parts: parts, keepingCleanedAudio: true)
+            // A retry after a failure can find an earlier transcript here.
+            try TranscriptHistory.keep(base: base, replacedBy: result.formatted + "\n")
             try (result.formatted + "\n").write(
                 to: base.appendingPathExtension("txt"), atomically: true, encoding: .utf8)
             transcript = result
@@ -354,6 +534,7 @@ struct RecordingPipeline {
         // Lasts past the terminal. Retention isn't held for these, as it is for a doubtful
         // track: most calls have some, so it would never run (D-73).
         sidecar.leftOutLines = transcript?.leftOutLines
+        sidecar.transcribedWith = transcript?.transcribedWith
         // A WAV that couldn't be archived may hold audio the transcript never reached,
         // such as after a stale header, so it mustn't become eligible for deletion. The
         // same goes for a doubtful track, because only the audio can settle its lines.

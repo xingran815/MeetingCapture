@@ -129,10 +129,10 @@ public enum MeetingCaptureApp {
         if AudioFixtures.scriptFlagsEnabled(), let path = args.option("--finish-recording") {
             let model = args.option("--model") ?? Config.load().whisperModel
             let folder = args.option("--model-folder")
-            let language = args.option("--language")
+            let pin = args.option("--language").flatMap(SpeechPin.init(parsing:))
             Task {
                 do {
-                    let transcriber = Transcriber(model: model, language: language, modelFolder: folder)
+                    let transcriber = Transcriber(model: model, pin: pin, modelFolder: folder)
                     try await transcriber.load()
                     let url = URL(fileURLWithPath: path)
                     let result = try await RecordingPipeline.finish(
@@ -180,7 +180,7 @@ public enum MeetingCaptureApp {
                   --transcribe          Transcribe the recording after capture
                   --transcribe-only P   Skip capture; transcribe the .wav or .m4a at path P
                   --model <name>        Whisper model                     (default: openai_whisper-small)
-                  --language <code>     Pin language (en, zh, …)           (multilingual models auto-detect if omitted)
+                  --language <code>     Language (de), or two (de,tr)       (multilingual models auto-detect if omitted)
                   --model-folder <dir>  Load the Whisper model from this folder, no download
 
                 Summarization options (subscription CLIs by default; API flags pick an API profile):
@@ -243,7 +243,14 @@ public enum MeetingCaptureApp {
         let transcribeOnly = args.option("--transcribe-only")
         let whisperModel = args.option("--model") ?? persistedConfig.whisperModel
         let whisperFolder = args.option("--model-folder")
-        let whisperLang = args.option("--language") ?? persistedConfig.whisperLanguage
+        let languageFlag = args.option("--language")
+        let flagPin = languageFlag.flatMap(SpeechPin.init(parsing:))
+        if let languageFlag, flagPin == nil {
+            print(
+                "❌  --language takes a code Whisper knows, such as de, or two, such as de,tr. Got \"\(languageFlag)\".")
+            exit(2)
+        }
+        let speechPin = flagPin ?? persistedConfig.speechPin
         let summarizeFlag = args.flag("--summarize")
         let summarizeOnly = args.option("--summarize-only")
         let llmProfileFlag = args.option("--llm-profile")
@@ -348,7 +355,7 @@ public enum MeetingCaptureApp {
                 if let path = transcribeOnly {
                     let text = try await runTranscription(
                         wavPaths: RecordingFiles.allParts(of: path), model: whisperModel, modelFolder: whisperFolder,
-                        language: whisperLang, removeEcho: !noAec && persistedConfig.aecEnabled)
+                        pin: speechPin, removeEcho: !noAec && persistedConfig.aecEnabled)
                     if summarizeFlag {
                         try await runSummarization(transcript: text, sourcePath: path, showTranscript: false)
                     }
@@ -385,11 +392,12 @@ public enum MeetingCaptureApp {
                 var pipeline: RecordingPipeline?
                 if transcribeFlag || summarizeFlag {
                     let transcriber = Transcriber(
-                        model: whisperModel, language: whisperLang, modelFolder: whisperFolder)
+                        model: whisperModel, pin: speechPin, modelFolder: whisperFolder)
                     try await transcriber.load()
                     pipeline = RecordingPipeline(
                         transcriber: transcriber, detector: SpeakerKitDetector(),
                         removeEcho: !noAec && persistedConfig.aecEnabled)
+                    pipeline?.log = .standard
                     pipeline?.keepEchoDebugAudio = aecDebugAudio || persistedConfig.aecDebugAudio
                 }
                 let result = try await RecordingPipeline.finish(parts: wavFiles, base: base, pipeline: pipeline)
@@ -472,7 +480,7 @@ public enum MeetingCaptureApp {
 
     @available(macOS 14.0, *)
     private static func runTranscription(
-        wavPaths: [String], model: String, modelFolder: String?, language: String?, removeEcho: Bool
+        wavPaths: [String], model: String, modelFolder: String?, pin: SpeechPin?, removeEcho: Bool
     ) async throws -> String {
         guard !wavPaths.isEmpty else {
             throw NSError(
@@ -482,10 +490,10 @@ public enum MeetingCaptureApp {
                 ])
         }
 
-        let transcriber = Transcriber(model: model, language: language, modelFolder: modelFolder)
+        let transcriber = Transcriber(model: model, pin: pin, modelFolder: modelFolder)
         try await transcriber.load()
         let pipeline = RecordingPipeline(
-            transcriber: transcriber, detector: SpeakerKitDetector(), removeEcho: removeEcho)
+            transcriber: transcriber, detector: SpeakerKitDetector(), removeEcho: removeEcho, log: .standard)
         let result = try await pipeline.transcribe(parts: wavPaths.map { URL(fileURLWithPath: $0) })
         for note in result.notes { print("⚠  \(note)") }
         let text = result.formatted
@@ -500,7 +508,10 @@ public enum MeetingCaptureApp {
         let baseName = RecordingFiles.baseName(of: wavURL.deletingPathExtension().lastPathComponent)
         let dir = wavURL.deletingLastPathComponent()
         let txtURL = dir.appendingPathComponent(baseName).appendingPathExtension("txt")
-        try (text + "\n").write(to: txtURL, atomically: true, encoding: .utf8)
+        if let kept = try RecordingPipeline.replaceTranscript(base: dir.appendingPathComponent(baseName), with: result)
+        {
+            print("📄  Earlier transcript kept: \(kept.path)")
+        }
         print("📄  Transcript saved: \(txtURL.path)")
 
         return text
