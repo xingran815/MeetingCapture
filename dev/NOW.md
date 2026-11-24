@@ -1,5 +1,7 @@
 # Now
-Updated: 2026-11-23 · **M10 (transcripts: log, languages, repeat guard, history) is built on `m10-transcription`, stacked on PR 35's branch at the user's word (D-114).** Spec: `docs/specs/09-transcription.md`. Decisions D-110 to D-114. Not merged; its 👤 check is reading a re-transcript of the lesson recording with the installed app (Settings: Large v3 Turbo, both languages). M9's check below is still open too.
+Updated: 2026-11-24 · **M10 (transcripts: log, languages, repeat guard, history, two languages asked for first) is built on `m10-transcription`, stacked on PR 35's branch at the user's word (D-114).** Spec: `docs/specs/09-transcription.md`. Decisions D-110 to D-115. Report: `dev/evidence/2026-11-24-m10-report.md`. Not merged; its 👤 check is reading a re-transcript of the lesson recording with the installed app (`scripts/build-app.sh --install`; Settings: Large v3 Turbo, both languages). M9's check below is still open too.
+
+**Paused 2026-11-24 at the user's word, so they can test performance.** Committed locally, not pushed. The deep reviewer approved the code; the last `check.sh --unit` was stopped unfinished, so no full check has passed on this code. **Next step:** `scripts/check.sh --full` (one test uses the microphone: ask whether the user is recording), the Sonnet `verifier`, then push `m10-transcription` and open the PR with base `m9-meeting-prompt`.
 
 **M9, still open:** merged without its 👤 check: the "Transcribe this meeting?" prompt (issue 28, PR 35).** The user chose to merge first and try it on a real call later (D-109). Issue 28 stays open until then. Report: `dev/evidence/2026-11-21-m9-report.md`. Decisions D-108, D-109.
 

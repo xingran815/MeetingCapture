@@ -58,9 +58,10 @@ RecordingDiscard.swift  Abort: an unwanted recording's own parts and sidecar to 
 RecordingFiles.swift  how a recording's parts relate (meeting.wav, meeting_part2.wav, …; WAV or M4A)
 EchoRemover.swift    after-the-call echo removal: lag and clock drift → sliding least squares → EchoSuppressor · EchoEvidence, the delay-and-level check on each mic line
 EchoSuppressor.swift  residual echo: classical per-bin gain × a full-band GRU mask (Accelerate, weights in the generated EchoSuppressorWeights.swift) + comfort noise · LinearStageFile, the int16 temp file between passes (D-106, D-107)
-Transcribe.swift     WhisperKit wrapper · language heard in up to three loud 30 s windows · repeat guard · two languages, phrase by phrase · timestamped segments
+Transcribe.swift     WhisperKit wrapper · language heard in up to three loud 30 s windows · repeat guard · two languages: asks which per phrase, decodes a clear run once and an unclear one in both · timestamped segments
 SpeechLanguage.swift which language each track is transcribed in, when detection is unsure · SpeechPin, the one or two the user chose
 SpeechPhrases.swift  cuts a track at its pauses for the two-language mode
+LanguageRuns.swift   which of two languages each piece is in (Viterbi over Whisper's own language scores) and which neighbours are decoded together (D-115)
 TranscriptHistory.swift  keeps the transcript a re-run replaces as `<base>.previous-1.txt` … `-9`
 RunLog.swift         JSON-lines log of what a run did; its types can't hold free text
 SpeakerLabels.swift  mic track is `You`; speaker turns on the system track become `Speaker 1`, `Speaker 2`, …
@@ -84,6 +85,7 @@ Diagnostics.swift    live checks that spend usage; only `check.sh --live` and `s
 MeetingCaptureDesktop/   SwiftUI app on DesktopAPI: AppModel (one command path: perform/canPerform, activity), ContentView (top bar, library tree, status line), RecordViews, ReportViews (WKWebView, non-persistent store, theme laid over the page in the app only), NotebookViews, GroupViews, SettingsViews, Theme (Phosphor and Paper tokens, the shared terminal shapes), MeetingPrompt (the call-start panel, browser tab check, ⌃⌥R), MenuBar (the extra: glyphs drawn from packaging/brand coordinates, items), DemoState (E2E-only demo states and snapshots)
 
 scripts/             check.sh, ci.sh, sweeps (sweep.sh, identity.sh), e2e, build-app.sh, live and quality scripts
+scripts/language-bench/  M10's two-language scoring on public speech (MUSCAT, FLEURS); no audio in git
 scripts/echo-lab/    M3.2's measuring tools: metrics, candidate methods, word scoring. Real calls only through real_counts.py, which prints counts
 Tests/               MeetingCaptureCoreTests, MeetingCaptureDesktopTests (@testable import of the app target), FakeBin (fake claude/codex), Fixtures (invented only)
 install.sh           build (release) → install to ~/.local/bin → hooks → trigger TCC prompts
@@ -125,7 +127,7 @@ These are load-bearing and not obvious from reading a single file:
 - **System audio drives the mix clock.** `TrackWriter.pushSystem()` consumes a matching number of mic frames from a FIFO per call. Mic FIFO is capped at 1 s to prevent unbounded growth if the mic is disconnected mid-recording.
 - **Long recordings are chunked.** `TrackWriter` rotates to a new WAV file every 30 minutes (`meeting.wav`, `meeting_part2.wav`, ...). This provides fault tolerance — if a crash occurs at minute 45, the first chunk is preserved. `Transcribe.transcribe(wavPaths:)` concatenates chunks with adjusted timestamps.
 - **VAD chunking is off for every model (D-39).** On `.en` it lost speech after silence, and a separated track is mostly silence. An earlier 22 s dropout at a 30 s window boundary was why it was on; that isn't proven gone, so watch for it. `scripts/e2e.sh` proves speech after silence survives.
-- **Whisper takes one language per track, so a wrong guess costs the whole track (D-111).** Both tracks are heard before either is transcribed, and an unsure one borrows. `langProbs` in WhisperKit are log probabilities. WhisperKit skips the last `windowClipTime` (1 s) of what it's given, so a short phrase decodes to nothing unless it's 0.
+- **Whisper takes one language per track, so a wrong guess costs the whole track (D-111).** Both tracks are heard before either is transcribed, and an unsure one borrows. `langProbs` in WhisperKit are log probabilities. WhisperKit skips the last `windowClipTime` (1 s) of what it's given, so a short phrase decodes to nothing unless it's set (`Transcriber.clipTime`). In two-language mode a decode in the wrong language is often a fluent translation, so its own sureness isn't enough: ask which language first (D-115).
 - **The log takes types, not text (D-113).** Add a field as a number, flag or token; never widen `RunLog.Value` to a free string, because the repo is public and users paste logs.
 - **Delete to the Trash goes through `Notebook.trashPlan` (M5.1).** It moves only names the sidecar lists plus the fixed `<base>.*` names, regular files only, skipping names another sidecar lists, and the sidecar last. Nothing of the user's (title, edits, notes) goes in `report.json`, which every run rewrites.
 - **Only a recording's own listed files may be deleted (D-44).** Retention goes by the sidecar's `audioFiles`, never by name matching, and only after `transcribedAt` is set, which a kept WAV or a track that sounds like only noise prevents (D-52, D-54, D-56). It covers the configured output folder only (D-45). Anything that deletes audio needs a test where a similarly named file survives.
