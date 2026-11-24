@@ -1,3 +1,4 @@
+import CoreML
 import Foundation
 import WhisperKit
 
@@ -152,50 +153,113 @@ final class Transcriber {
 
     // MARK: Two languages
 
-    /// Decodes each phrase once per language and keeps the version the model is surer of.
-    ///
-    /// On a Turkish lesson taught in German this kept both languages, where one language for the
-    /// track translated or bent the other, whichever was pinned (M10). It costs about twice the time.
-    /// Nil when no phrase stands out, and then the whole track is transcribed in the main language.
+    /// Asks which of the two languages each phrase is in, then decodes neighbours in one language
+    /// together (`LanguageRuns`), and in both languages only if it isn't clear which. Nil when no
+    /// phrase stands out, and then the whole track is transcribed in the main language.
     private func transcribeByPhrase(
         wavPath: String, languages: [String], with pipe: WhisperKit
     ) async throws -> [Segment]? {
         let samples = try AudioProcessor.loadAudioAsFloatArray(fromPath: wavPath)
-        let phrases = SpeechPhrases.find(in: samples, rate: WhisperKit.sampleRate)
+        let rate = WhisperKit.sampleRate
+        let phrases = SpeechPhrases.find(in: samples, rate: rate)
         guard !phrases.isEmpty else { return nil }
-        print("   languages: \(languages.joined(separator: " and ")), \(phrases.count) phrases")
-        phraseProgress.start(total: phrases.count)
+        phraseProgress.start()
         defer { phraseProgress.stop() }
+
+        var pieces: [LanguageRuns.Piece] = []
+        for (index, phrase) in phrases.enumerated() {
+            try Task.checkCancellation()
+            let margin = try await languageMargin(Array(samples[phrase.range]), languages, with: pipe)
+            let parts =
+                margin.map { abs($0) < LanguageRuns.mixedUnder } == true
+                ? LanguageRuns.parts(of: phrase, in: samples, rate: rate) : [phrase]
+            if parts.count == 1 {
+                pieces.append(LanguageRuns.Piece(phrase: phrase, margin: margin))
+            } else {
+                for part in parts {
+                    try Task.checkCancellation()
+                    let heard = Array(samples[part.range.lowerBound..<part.speechEnd])
+                    pieces.append(
+                        LanguageRuns.Piece(
+                            phrase: part, margin: try await languageMargin(heard, languages, with: pipe)))
+                }
+            }
+            phraseProgress.set(Double(index + 1) / Double(phrases.count) / 2)
+        }
+
+        let runs = LanguageRuns.runs(of: pieces, rate: rate)
+        print("   languages: \(languages.joined(separator: " and ")), \(pieces.count) phrases, \(runs.count) runs")
         var segments: [Segment] = []
-        let firstSpecial = pipe.tokenizer?.specialTokens.specialTokenBegin ?? 50257
-        for phrase in phrases {
+        for (index, run) in runs.enumerated() {
             try Task.checkCancellation()
             var candidates: [Candidate] = []
-            let offset = Double(phrase.range.lowerBound) / Double(WhisperKit.sampleRate)
-            let end = Double(phrase.range.upperBound) / Double(WhisperKit.sampleRate)
-            for language in languages {
-                var options = decodingOptions(language: language)
-                // WhisperKit skips this much at the end, 1 s by default, and a phrase can be shorter.
-                // What's after the speech is skipped, or it's decoded again as a window of its own
-                // and comes back as an invented line.
-                options.windowClipTime =
-                    Float(phrase.range.upperBound - phrase.speechEnd) / Float(WhisperKit.sampleRate)
-                let decoded = try await pipe.transcribe(
-                    audioArray: Array(samples[phrase.range]), decodeOptions: options
-                ).flatMap(\.segments)
-                candidates.append(
-                    Candidate(
-                        segments: Self.clip(decoded.map { Self.segment($0, offset: offset) }, to: end),
-                        logprobs: decoded.flatMap { segment in
-                            zip(segment.tokens, segment.tokenLogProbs).compactMap { token, probability in
-                                token < firstSpecial ? probability[token].map(Double.init) : nil
-                            }
-                        }))
+            let order = run.language == 1 ? languages.reversed() : languages
+            for language in order {
+                candidates.append(try await decode(run.phrase, of: samples, in: language, with: pipe))
+                // The other language is tried only when it isn't clear which, or nothing came back.
+                if run.isClear, candidates.contains(where: Self.hasWords) { break }
             }
             if let best = Self.best(of: candidates) { segments += best.segments }
-            phraseProgress.advance()
+            phraseProgress.set(0.5 + Double(index + 1) / Double(runs.count) / 2)
         }
         return segments
+    }
+
+    /// How much at the end isn't decoded as a window of its own. WhisperKit's default is 1 s, and a
+    /// phrase can be shorter. What's after the speech would come back as an invented line, and so would
+    /// the sliver Whisper leaves before its last timestamp when it answers in several segments.
+    static func clipTime(for phrase: SpeechPhrases.Phrase, rate: Int) -> Float {
+        guard rate > 0 else { return 0 }
+        let leadOut = Double(phrase.range.upperBound - phrase.speechEnd) / Double(rate)
+        let seconds = Double(phrase.range.count) / Double(rate)
+        return Float(seconds > 2 ? leadOut + 0.5 : leadOut)
+    }
+
+    private func decode(
+        _ phrase: SpeechPhrases.Phrase, of samples: [Float], in language: String, with pipe: WhisperKit
+    ) async throws -> Candidate {
+        let firstSpecial = pipe.tokenizer?.specialTokens.specialTokenBegin ?? 50257
+        let offset = Double(phrase.range.lowerBound) / Double(WhisperKit.sampleRate)
+        let end = Double(phrase.range.upperBound) / Double(WhisperKit.sampleRate)
+        var options = decodingOptions(language: language)
+        options.windowClipTime = Self.clipTime(for: phrase, rate: WhisperKit.sampleRate)
+        let decoded = try await pipe.transcribe(
+            audioArray: Array(samples[phrase.range]), decodeOptions: options
+        ).flatMap(\.segments)
+        return Candidate(
+            segments: Self.clip(decoded.map { Self.segment($0, offset: offset) }, to: end),
+            logprobs: decoded.flatMap { segment in
+                zip(segment.tokens, segment.tokenLogProbs).compactMap { token, probability in
+                    token < firstSpecial ? probability[token].map(Double.init) : nil
+                }
+            })
+    }
+
+    /// How much likelier the second language is than the first for this audio, as log odds: Whisper's
+    /// own language step, read for these two only. Nil if it couldn't be asked.
+    private func languageMargin(
+        _ audio: [Float], _ languages: [String], with pipe: WhisperKit
+    ) async throws -> Double? {
+        guard let tokenizer = pipe.tokenizer, languages.count == 2 else { return nil }
+        let ids = languages.compactMap { tokenizer.convertTokenToId("<|\($0)|>") }
+        guard ids.count == 2 else { return nil }
+        let window = pipe.featureExtractor.windowSamples ?? Constants.defaultWindowSamples
+        do {
+            let inputs = try pipe.textDecoder.prepareDecoderInputs(
+                withPrompt: [tokenizer.specialTokens.startOfTranscriptToken])
+            guard let padded = pipe.audioProcessor.padOrTrim(fromArray: audio, startAt: 0, toLength: window),
+                let mel = try await pipe.featureExtractor.logMelSpectrogram(fromAudio: padded),
+                let encoded = try await pipe.audioEncoder.encodeFeatures(mel)
+            else { return nil }
+            let sampler = LanguageSampler(ids: ids)
+            _ = try await pipe.textDecoder.detectLanguage(
+                from: encoded, using: inputs, sampler: sampler, options: DecodingOptions(), temperature: 0)
+            return sampler.margin
+        } catch let error as CancellationError {
+            throw error
+        } catch {
+            return nil
+        }
     }
 
     /// One phrase as one language heard it.
@@ -220,6 +284,10 @@ final class Transcriber {
             best = candidate
         }
         return best
+    }
+
+    private static func hasWords(_ candidate: Candidate) -> Bool {
+        !isMarker(text(candidate))
     }
 
     private static func text(_ candidate: Candidate) -> String {
@@ -334,16 +402,30 @@ final class Transcriber {
 /// Phrases done, read from the thread that shows progress. Nil when not going by phrase.
 private final class PhraseProgress: @unchecked Sendable {
     private let lock = NSLock()
-    private var total = 0
-    private var done = 0
+    private var fraction: Double?
 
-    var value: Double? { lock.withLock { total > 0 ? Double(done) / Double(total) : nil } }
-    func start(total: Int) {
-        lock.withLock {
-            self.total = total
-            done = 0
-        }
+    var value: Double? { lock.withLock { fraction } }
+    func start() { lock.withLock { fraction = 0 } }
+    func set(_ value: Double) { lock.withLock { fraction = value } }
+    func stop() { lock.withLock { fraction = nil } }
+}
+
+/// Reads two languages' scores from Whisper's language step. WhisperKit's own sampler keeps only
+/// the winner of all hundred.
+private final class LanguageSampler: TokenSampling {
+    private let ids: [Int]
+    private(set) var margin: Double?
+
+    init(ids: [Int]) { self.ids = ids }
+
+    func update(tokens: [Int], logits: MLMultiArray, logProbs: [Float]) -> SamplingResult {
+        let scores = ids.map { logits[[0, 0, NSNumber(value: $0)]].doubleValue }
+        margin = scores[1] - scores[0]
+        return SamplingResult(
+            tokens: tokens + [scores[1] > scores[0] ? ids[1] : ids[0]], logProbs: logProbs + [0], completed: true)
     }
-    func advance() { lock.withLock { done += 1 } }
-    func stop() { lock.withLock { total = 0 } }
+
+    func finalize(tokens: [Int], logProbs: [Float]) -> SamplingResult {
+        SamplingResult(tokens: tokens, logProbs: logProbs, completed: true)
+    }
 }

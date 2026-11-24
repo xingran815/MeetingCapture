@@ -101,8 +101,8 @@ private struct GeneralSettings: View {
                 .disabled(!model.canChooseLanguage)
             }
             Text(
-                "Detecting can go wrong when a call mixes languages. Choose both and each phrase is heard in "
-                    + "both, which takes about twice as long."
+                "Detecting can go wrong when a call mixes languages. Choose both and each phrase is written "
+                    + "in the one it's in, which takes two to five times as long."
             )
             .font(.mono(11.5)).foregroundStyle(.secondary)
             if !ModelStore.hasWhisperModel(model.settings.whisperModel) {

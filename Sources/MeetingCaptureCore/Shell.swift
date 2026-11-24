@@ -1138,7 +1138,7 @@ final class Shell {
         }
         let cur = config.speechPin?.text ?? "auto-detect"
         print("Multilingual model. Language is auto-detected from the audio by default.")
-        print("Two languages in one call: give both, such as de,tr. It takes about twice as long.")
+        print("Two languages in one call: give both, such as de,tr. It takes two to five times as long.")
         guard let v = askLine("Language code (en, de, zh, …), two with a comma, or blank for auto [\(cur)]")
         else { return }
         let trimmed = v.trimmingCharacters(in: .whitespaces)

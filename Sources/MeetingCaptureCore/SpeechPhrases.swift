@@ -1,6 +1,6 @@
 import Foundation
 
-/// Cuts a track at its pauses, so each phrase can be transcribed in the language that fits it (M10).
+/// Cuts a track at its pauses, so each phrase can be given the language that fits it (M10).
 ///
 /// Whisper takes one language for 30 s at a time and bends or translates everything else into it.
 /// A phrase between two pauses is mostly in one language, so it's the unit to choose for.
@@ -8,8 +8,12 @@ enum SpeechPhrases {
 
     /// Level is read every 0.1 s.
     static let hop = 0.1
-    /// A pause this long ends a phrase.
-    static let pause = 0.7
+    /// A pause this long ends a phrase. Short, because two people swap languages quickly, and
+    /// `LanguageRuns` joins what belongs together again.
+    static let pause = 0.3
+    /// Whether something is speech is judged on stretches without a pause this long. A soft speaker's
+    /// single words are each too short to tell from noise (M10 deep review Q1).
+    static let stretchPause = 0.7
     /// A phrase without a pause is cut at this length, at the quietest place in its last seconds.
     static let longest = 12.0
     private static let searchBack = 3.0
@@ -46,41 +50,69 @@ enum SpeechPhrases {
             let isLoud = piece.range.contains { levels[$0] > threshold * loudFactor }
             return piece.cutStart || piece.range.count >= (isLoud ? shortestLoudHops : shortestHops)
         }
+        // A soft speaker beside a loud one, in the gaps. One threshold can't do both: low enough for
+        // this, it joins the loud phrases through the noise between them, and words are lost.
+        var softFound: [Stretch] = []
         if soft < threshold {
-            // A soft speaker beside a loud one, in the gaps. One threshold can't do both: low enough for
-            // this, it joins the loud phrases through the noise between them, and words are lost.
             let edges = [0] + found.flatMap { [$0.range.lowerBound, $0.range.upperBound] } + [levels.count]
             for index in stride(from: 0, to: edges.count, by: 2) {
                 let from = edges[index] + (index == 0 ? 0 : roomHops)
                 let to = edges[index + 1] - (index + 2 == edges.count ? 0 : roomHops)
                 guard from < to else { continue }
-                found += cuts(in: levels, from..<to, over: soft).filter {
+                softFound += cuts(in: levels, from..<to, over: soft).filter {
                     $0.cutStart || $0.range.count >= shortestSoftHops
                 }
             }
-            found.sort { $0.range.lowerBound < $1.range.lowerBound }
         }
+        found =
+            found.flatMap { split($0, levels, over: threshold) } + softFound.flatMap { split($0, levels, over: soft) }
+        found.sort { $0.range.lowerBound < $1.range.lowerBound }
 
-        var phrases: [Phrase] = []
-        for (range, cutStart, cutEnd) in found {
-            let from = range.lowerBound * step - (cutStart ? 0 : Int(leadIn * Double(rate)))
-            let speechEnd = range.upperBound * step
-            let to = speechEnd + (cutEnd ? 0 : Int(leadOut * Double(rate)))
-            let lower = max(from, phrases.last?.range.upperBound ?? 0)
-            let upper = min(to, samples.count)
-            if lower < upper { phrases.append(Phrase(range: lower..<upper, speechEnd: min(speechEnd, upper))) }
+        // A phrase's start gets its room first: what's short there is the first word of a new language.
+        let starts = found.enumerated().map { index, piece in
+            let wanted = piece.range.lowerBound * step - (piece.cutStart ? 0 : Int(leadIn * Double(rate)))
+            return max(wanted, index == 0 ? 0 : found[index - 1].range.upperBound * step)
         }
-        return phrases
+        return found.indices.map { index in
+            let speechEnd = found[index].range.upperBound * step
+            let wanted = speechEnd + (found[index].cutEnd ? 0 : Int(leadOut * Double(rate)))
+            let upper = min(wanted, index + 1 < starts.count ? starts[index + 1] : samples.count)
+            return Phrase(range: starts[index]..<upper, speechEnd: min(speechEnd, upper))
+        }
     }
 
-    /// Stretches over a level, in hops, and whether each end is a forced cut rather than a pause.
-    private static func cuts(
-        in levels: [Float], _ hops: Range<Int>, over threshold: Float
-    ) -> [(range: Range<Int>, cutStart: Bool, cutEnd: Bool)] {
+    /// In hops, and whether each end is a forced cut rather than a pause.
+    private typealias Stretch = (range: Range<Int>, cutStart: Bool, cutEnd: Bool)
+
+    /// A stretch at its short pauses.
+    private static func split(_ stretch: Stretch, _ levels: [Float], over threshold: Float) -> [Stretch] {
         let pauseHops = Int((pause / hop).rounded())
+        var pieces: [Range<Int>] = []
+        for index in stretch.range where levels[index] > threshold {
+            if let last = pieces.last, index - last.upperBound < pauseHops {
+                pieces[pieces.count - 1] = last.lowerBound..<(index + 1)
+            } else {
+                pieces.append(index..<(index + 1))
+            }
+        }
+        guard let first = pieces.first, let last = pieces.last else { return [stretch] }
+        // A forced cut can leave a quiet edge, which belongs to the phrase.
+        if stretch.cutStart { pieces[0] = stretch.range.lowerBound..<first.upperBound }
+        if stretch.cutEnd {
+            pieces[pieces.count - 1] =
+                pieces[pieces.count - 1].lowerBound..<max(last.upperBound, stretch.range.upperBound)
+        }
+        return pieces.enumerated().map { index, range in
+            (range, index == 0 && stretch.cutStart, index == pieces.count - 1 && stretch.cutEnd)
+        }
+    }
+
+    /// Stretches over a level.
+    private static func cuts(in levels: [Float], _ hops: Range<Int>, over threshold: Float) -> [Stretch] {
+        let pauseHops = Int((stretchPause / hop).rounded())
         let longestHops = Int((longest / hop).rounded())
         let searchHops = Int((searchBack / hop).rounded())
-        var found: [(range: Range<Int>, cutStart: Bool, cutEnd: Bool)] = []
+        var found: [Stretch] = []
         var start: Int?
         var lastLoud = 0
         var startIsCut = false
