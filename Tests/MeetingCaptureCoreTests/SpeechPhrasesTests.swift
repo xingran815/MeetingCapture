@@ -112,7 +112,7 @@ class SpeechPhrasesBase: XCTestCase {
                 h = end + 1
             }
 
-            // Soft stretches of 1 s or more over the soft level, at least 0.7 s from any loud hop, are
+            // Soft stretches of 1 s or more over the soft level, at least 7 hops from any loud hop, are
             // phrases too (M10 deep review M6).
             let soft = SpeechPhrases.softThreshold(for: levels)
             let loudHops = levels.indices.filter { levels[$0] > threshold }
@@ -204,21 +204,21 @@ final class SpeechPhrasesTests: SpeechPhrasesBase {
     }
 
     func testAGapShorterThanThePauseDoesNotSplit() {
-        let audio = track(6, [Burst(from: 1, to: 2), Burst(from: 2.5, to: 3.5)])
+        let audio = track(6, [Burst(from: 1, to: 2), Burst(from: 2 + SpeechPhrases.pause - 0.1, to: 3.5)])
         let ranges = phraseRanges(audio)
         XCTAssertEqual(ranges.count, 1, "\(ranges)")
         XCTAssertTrue(ranges.first.map { $0.contains(sample(1.5)) && $0.contains(sample(3.4)) } ?? false)
     }
 
     func testAGapLongerThanThePauseSplits() {
-        let audio = track(6, [Burst(from: 1, to: 2), Burst(from: 2.9, to: 3.9)])
+        let audio = track(6, [Burst(from: 1, to: 2), Burst(from: 2 + SpeechPhrases.pause + 0.6, to: 3.9)])
         let ranges = phraseRanges(audio)
         XCTAssertEqual(ranges.count, 2, "\(ranges)")
         assertWellFormed(ranges, count: audio.count)
     }
 
     func testPaddingNeverOverlapsTheNeighbourWhenTheGapIsJustOverThePause() {
-        let audio = track(6, [Burst(from: 1, to: 2), Burst(from: 2.8, to: 3.8)])
+        let audio = track(6, [Burst(from: 1, to: 2), Burst(from: 2 + SpeechPhrases.pause + 0.1, to: 3.8)])
         assertWellFormed(phraseRanges(audio), count: audio.count)
     }
 
@@ -415,9 +415,71 @@ class SpeechPhrasesReviewBase: SpeechPhrasesBase {
         XCTAssertEqual(missing, 0, "pause \(pause) s: \(Double(missing) / Double(rate)) s of the asker's 5 s left out")
     }
 
-    func checkQuietSpeakerInDenseTalk(seconds: Double) {
+    /// M10 deep review Q1: 95 s of a loud speaker (0.3, 6 s of talk and 1.5 s of pause) and then 30 s of a
+    /// soft one. Returns the share of the soft speaker's speech samples that fall inside a phrase.
+    func softSpeakerShare(intervals: (Double) -> [(from: Double, to: Double, amp: Float)], noise: Float, seed: UInt64)
+        -> Double
+    {
+        var rng = SeededForReview(state: seed)
+        let total = 125.0
+        var audio = (0..<sample(total)).map { _ in Float.random(in: -noise...noise, using: &rng) }
+        var at = 0.0
+        while at + 6 <= 95 {
+            for i in sample(at)..<sample(at + 6) { audio[i] += 0.3 * sin(2 * .pi * 200 * Float(i) / Float(rate)) }
+            at += 7.5
+        }
+        let words = intervals(95)
+        for word in words {
+            for i in sample(word.from)..<min(sample(word.to), audio.count) {
+                audio[i] += word.amp * sin(2 * .pi * 350 * Float(i) / Float(rate))
+            }
+        }
+        let found = phraseRanges(audio)
+        assertWellFormed(found, count: audio.count)
+        let flags = covered(found, count: audio.count)
+        var inside = 0
+        var all = 0
+        for word in words {
+            for i in sample(word.from)..<min(sample(word.to), audio.count) {
+                all += 1
+                if flags[i] { inside += 1 }
+            }
+        }
+        return Double(inside) / Double(all)
+    }
+
+    func regularWords(word: Double, gap: Double, amp: Float) -> (Double) -> [(from: Double, to: Double, amp: Float)] {
+        { start in
+            var out: [(from: Double, to: Double, amp: Float)] = []
+            var t = start + 1
+            while t + word <= start + 30 {
+                out.append((t, t + word, amp))
+                t += word + gap
+            }
+            return out
+        }
+    }
+
+    func syllables(seed: UInt64, amp: Float) -> (Double) -> [(from: Double, to: Double, amp: Float)] {
+        { start in
+            var rng = SeededForReview(state: seed)
+            var out: [(from: Double, to: Double, amp: Float)] = []
+            var t = start + 1
+            while t < start + 29 {
+                for _ in 0..<Int.random(in: 1...3, using: &rng) {
+                    let length = Double.random(in: 0.12...0.25, using: &rng)
+                    out.append((t, t + length, amp * Float.random(in: 0.6...1.4, using: &rng)))
+                    t += length
+                }
+                t += Double.random(in: 0.15...0.5, using: &rng)
+            }
+            return out.filter { $0.to < start + 30 }
+        }
+    }
+
+    func checkQuietSpeakerInDenseTalk(seconds: Double, dips: [Float] = [0.01, 0.02, 0.03]) {
         // M10 deep re-check N2: a floor read from dense talk's dips dropped the quieter speaker.
-        for dip: Float in [0.01, 0.02, 0.03] {
+        for dip in dips {
             var coverage: [Double] = []
             for burst in [false, true] {
                 let made = denseTalkWithQuietSpeaker(seconds: seconds, dip: dip, burst: burst, seed: 5)
@@ -520,11 +582,84 @@ final class SpeechPhrasesReviewTests: SpeechPhrasesReviewBase {
     }
 
     func testM10ReCheckN2AQuieterSpeakerInDenseTalkIsCoveredWithAndWithoutABurst() {
-        checkQuietSpeakerInDenseTalk(seconds: 120)
+        checkQuietSpeakerInDenseTalk(seconds: 120, dips: [0.02])
     }
 
     func testM10ReCheckP1ASoftAskerAfterALongLectureIsCoveredShortVersion() {
         for pause in [1.0, 1.5, 2.0] { checkAskerAfterLecture(cycles: 12, pause: pause) }
+    }
+
+    func testM10Q1SoftSpeechInHalfSecondWordsIsAllInsidePhrases() {
+        let share = softSpeakerShare(intervals: regularWords(word: 0.5, gap: 0.4, amp: 0.02), noise: 0.01, seed: 1)
+        XCTAssertEqual(share, 1.0, accuracy: 1e-9, "\(share)")
+    }
+
+    func testM10Q1SoftSpeechInTwoTenthWordsWithShortGapsIsAllInsidePhrases() {
+        let share = softSpeakerShare(intervals: regularWords(word: 0.2, gap: 0.3, amp: 0.02), noise: 0.004, seed: 2)
+        XCTAssertEqual(share, 1.0, accuracy: 1e-9, "\(share)")
+    }
+
+    func testM10Q1RandomSyllablesOfASoftSpeakerAreMostlyInsidePhrases() {
+        for seed in UInt64(1)...1 {
+            let share = softSpeakerShare(intervals: syllables(seed: seed, amp: 0.02), noise: 0.01, seed: seed)
+            XCTAssertGreaterThanOrEqual(share, 0.7, "seed \(seed): \(share)")
+        }
+    }
+
+    func testM10Q1AClickStaysOutWhileSpeechIsFound() {
+        let audio = track(60, [Burst(from: 20, to: 25), Burst(from: 40, to: 40.1, amp: 0.5)], noise: 0.002)
+        let found = phraseRanges(audio)
+        XCTAssertTrue(found.contains { $0.contains(sample(22)) })
+        XCTAssertFalse(found.contains { $0.contains(sample(40.05)) }, "\(found)")
+    }
+
+    func testM10Q1APieceIsSplitAtThePauseInsideAStretch() {
+        // Gaps over `pause` and under `stretchPause`: judged as one stretch, split into three.
+        let gap = SpeechPhrases.pause + 0.1
+        XCTAssertLessThan(gap, SpeechPhrases.stretchPause)
+        let audio = track(
+            8, [Burst(from: 1, to: 2), Burst(from: 2 + gap, to: 3 + gap), Burst(from: 3 + 2 * gap, to: 4 + 2 * gap)],
+            noise: 0)
+        XCTAssertEqual(phraseRanges(audio).count, 3)
+        // Under `pause` stays one piece.
+        let small = SpeechPhrases.pause - 0.1
+        let close = track(6, [Burst(from: 1, to: 2), Burst(from: 2 + small, to: 3 + small)], noise: 0)
+        XCTAssertEqual(phraseRanges(close).count, 1)
+    }
+
+    func testM10Q1AForcedCutStillCoversWithoutAGapAcrossShortDips() {
+        // 30 s of speech with a 0.1 s dip every 2 s: no pause, so cut at the longest.
+        var bursts: [Burst] = []
+        var at = 0.0
+        while at < 30 {
+            bursts.append(Burst(from: at, to: min(at + 1.9, 30)))
+            at += 2
+        }
+        let audio = track(30, bursts, noise: 0)
+        let found = phraseRanges(audio)
+        assertWellFormed(found, count: audio.count)
+        XCTAssertGreaterThanOrEqual(found.count, 2)
+        let flags = covered(found, count: audio.count)
+        let holes = flags.indices.filter { !flags[$0] && $0 < sample(29.9) }
+        XCTAssertTrue(holes.isEmpty, "a hole at \(holes.first.map { Double($0) / Double(rate) } ?? 0) s")
+        for pair in zip(found, found.dropFirst()) {
+            XCTAssertLessThanOrEqual(pair.1.lowerBound - pair.0.upperBound, sample(SpeechPhrases.pause), "gap at a cut")
+        }
+    }
+
+    func testM10Q3TheSecondPhraseStartsBeforeItsSpeechForGapsFromPauseUp() {
+        for gap in [0.3, 0.4, 0.5] {
+            let audio = track(8, [Burst(from: 1, to: 2), Burst(from: 2 + gap, to: 3 + gap)], noise: 0)
+            let found = phrases(audio)
+            XCTAssertEqual(found.count, 2, "gap \(gap): \(found)")
+            guard found.count == 2 else { continue }
+            let room = gap >= 0.4 ? 0.15 : 0.1
+            XCTAssertLessThanOrEqual(found[1].range.lowerBound, sample(2 + gap) - sample(room) + 1, "gap \(gap) start")
+            XCTAssertLessThanOrEqual(found[0].range.upperBound, found[1].range.lowerBound, "gap \(gap) overlap")
+            XCTAssertEqual(found[0].speechEnd, sample(2), "gap \(gap): the first keeps its speech end")
+            XCTAssertGreaterThanOrEqual(found[0].range.upperBound, found[0].speechEnd)
+            assertWellFormed(found.map(\.range), count: audio.count)
+        }
     }
 
     func testM6SteadyNoiseAloneNeverCrashes() {
@@ -567,8 +702,19 @@ final class SpeechPhrasesReviewTests: SpeechPhrasesReviewBase {
 }
 
 final class SpeechPhrasesReviewSlowTests: SpeechPhrasesReviewBase {
+    func testM10Q1RandomSyllablesOfASoftSpeakerOverMoreSeeds() {
+        for seed in UInt64(2)...10 {
+            let share = softSpeakerShare(intervals: syllables(seed: seed, amp: 0.02), noise: 0.01, seed: seed)
+            XCTAssertGreaterThanOrEqual(share, 0.7, "seed \(seed): \(share)")
+        }
+    }
+
     func testM10ReCheckP1ASoftAskerAfterThirtyLectureCycles() {
         for pause in [1.0, 1.5, 2.0] { checkAskerAfterLecture(cycles: 30, pause: pause) }
+    }
+
+    func testM10ReCheckN2AQuieterSpeakerInDenseTalkAllDipsWithAndWithoutABurst() {
+        checkQuietSpeakerInDenseTalk(seconds: 120)
     }
 
     func testM10ReCheckN2QuieterSpeakerIn600SecondsOfDenseTalk() {

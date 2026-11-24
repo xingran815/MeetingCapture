@@ -99,4 +99,34 @@ final class TranscriberHelpersTests: XCTestCase {
     func testSpecialTokensAreStrippedFromText() {
         XCTAssertEqual(Transcriber.cleanSegmentText("<|startoftranscript|><|en|> hello <|3.20|>"), "hello")
     }
+
+    // MARK: clip time (M10 deep review Q2)
+
+    private func phrase(_ from: Double, _ to: Double, speech: Double, rate: Int = 16_000) -> SpeechPhrases.Phrase {
+        SpeechPhrases.Phrase(
+            range: Int(from * Double(rate))..<Int(to * Double(rate)), speechEnd: Int(speech * Double(rate)))
+    }
+
+    func testM10Q2APhraseOverTwoSecondsClipsItsLeadOutPlusHalfASecond() {
+        XCTAssertEqual(Transcriber.clipTime(for: phrase(1, 4.3, speech: 4.0), rate: 16_000), 0.8, accuracy: 1e-5)
+        XCTAssertEqual(Transcriber.clipTime(for: phrase(0, 3, speech: 3), rate: 16_000), 0.5, accuracy: 1e-5)
+    }
+
+    func testM10Q2AShorterPhraseClipsExactlyItsLeadOutAndLessThanItsLength() {
+        for (to, speech) in [(1.5, 1.2), (2.0, 1.7), (0.8, 0.5), (1.0, 1.0)] {
+            let p = phrase(0, to, speech: speech)
+            let clip = Transcriber.clipTime(for: p, rate: 16_000)
+            XCTAssertEqual(clip, Float(to - speech), accuracy: 1e-5, "\(to)")
+            XCTAssertLessThan(clip, Float(to), "less than its own length")
+        }
+    }
+
+    func testM10Q2APartWithNoLeadOutOverTwoSecondsClipsHalfASecond() {
+        XCTAssertEqual(Transcriber.clipTime(for: phrase(2, 6, speech: 6), rate: 16_000), 0.5, accuracy: 1e-5)
+    }
+
+    func testM10Q2ARateOfZeroClipsNothing() {
+        XCTAssertEqual(Transcriber.clipTime(for: phrase(0, 5, speech: 4), rate: 0), 0)
+        XCTAssertEqual(Transcriber.clipTime(for: phrase(0, 5, speech: 4), rate: -1), 0)
+    }
 }
