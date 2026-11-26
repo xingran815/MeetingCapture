@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Transcribe a recording with Qwen3-ASR-1.7B (M11 first version), offline.
 
-  transcribe.py <recording.m4a|.wav> [-o out.txt] [--language de --language tr]
+  transcribe.py <recording.m4a|.wav> [-o out.txt] [--languages de,tr | --language de]
 
 Reads a COPY of a MeetingCapture recording: ch1 is the user's mic (`You`), ch2 the call audio
 (`Others`). Prefer `<base>_clean.m4a` (echo already removed from the mic) when there is one.
@@ -27,7 +27,7 @@ def stamp(s):
     return f"{s // 3600:02d}:{s % 3600 // 60:02d}:{s % 60:02d}"
 
 
-def lines(tracks, m, language=None, log=None):
+def lines(tracks, m, language=None, log=None, languages=None):
     """[(start_s, speaker, text)] for the tracks of one recording, ordered by time."""
     names = ["You", "Others"] if len(tracks) >= 2 else ["Others"]
     out = []
@@ -38,7 +38,7 @@ def lines(tracks, m, language=None, log=None):
             continue
         st = {}
         t0 = time.time()
-        for a, _, text in guard.transcribe(m, x, language=language, stats=st):
+        for a, _, text in guard.transcribe(m, x, language=language, stats=st, languages=languages):
             out.append((a, name, " ".join(text.split())))
         if log:
             log(f"{name}: {len(x) / audio.SR:.0f} s in {time.time() - t0:.0f} s, {json.dumps(st)}")
@@ -51,6 +51,7 @@ def main(argv=None):
     p.add_argument("recording")
     p.add_argument("-o", "--output", help="transcript path (default: <recording>.qwen.txt)")
     p.add_argument("--language", help="force one language, e.g. de (default: Qwen finds it)")
+    p.add_argument("--languages", help="the languages spoken, e.g. de,tr: Qwen picks among these only")
     a = p.parse_args(argv)
     src = os.path.abspath(a.recording)
     out = a.output or os.path.splitext(src)[0] + ".qwen.txt"
@@ -61,7 +62,7 @@ def main(argv=None):
     m = model.load()
     log(f"model loaded in {time.time() - t0:.0f} s")
     tracks = audio.read_tracks(src)
-    rows = lines(tracks, m, a.language, log)
+    rows = lines(tracks, m, a.language, log, a.languages.split(",") if a.languages else None)
     tmp = out + ".part"
     with open(tmp, "w", encoding="utf-8") as f:
         for s, who, text in rows:

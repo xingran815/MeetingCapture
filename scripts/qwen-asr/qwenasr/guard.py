@@ -18,7 +18,7 @@ import numpy as np
 from .pieces import SR, pieces, units
 
 DEFAULTS = dict(gap=0.3, smin=2.0, smax=20.0, pad=0.1, win_min=40.0, win_max=90.0,
-                loop=True, cov=0.9, lpd=0.04)
+                loop=True, cov=0.9, lpd=0.04, spread=True)
 
 
 def repeats(tokens):
@@ -32,6 +32,42 @@ def repeats(tokens):
     return False
 
 
+_ATOM = re.compile(r"[㐀-鿿]|[^\s㐀-鿿]+")
+_HAN1 = re.compile(r"[㐀-鿿]")
+_CJK = re.compile(r"[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]")  # Han and CJK punctuation: no space between
+
+
+def spread(text, parts):
+    """A window's text, which is better than its pieces' own decodes, split back over those
+    pieces in proportion to how much each piece's own decode said, so each line keeps its
+    piece's time. Words near a boundary can land one piece early or late (unsure by design)."""
+    atoms = _ATOM.findall(text)
+    if not parts or not atoms:
+        return [(parts[0][0], parts[-1][1], text)] if parts else []
+    weight = [0.6 if _HAN1.fullmatch(a) else (1.0 if re.search(r"[^\W_]", a) else 0.0) for a in atoms]
+    share = [max(units(t), 0.5) for *_, t in parts]
+    total_w, total_s = sum(weight) or 1.0, sum(share)
+    bounds, acc = [], 0.0
+    for s in share:
+        acc += s
+        bounds.append(acc / total_s * total_w)
+    out = [[] for _ in parts]
+    done, k = 0.0, 0
+    for a, w in zip(atoms, weight):
+        while k < len(parts) - 1 and done + w / 2 > bounds[k]:
+            k += 1
+        out[k].append(a)
+        done += w
+    rows = []
+    for (a, b, _), words in zip(parts, out):
+        if words:
+            s = ""
+            for wd in words:
+                s += wd if not s or (_CJK.match(wd[0]) and _CJK.match(s[-1])) else " " + wd
+            rows.append((a, b, s))
+    return rows
+
+
 def dedup(text):
     return re.sub(r"((?:\S+\s+){1,12}?)\1{3,}", r"\1", text)
 
@@ -39,10 +75,47 @@ def dedup(text):
 class Decoder:
     """Decodes sample ranges of one track with a loaded mlx-audio Qwen3-ASR model, once each."""
 
-    def __init__(self, model, loop=True, language=None, system_prompt=None):
+    def __init__(self, model, loop=True, language=None, system_prompt=None, languages=None):
         self.m, self.loop = model, loop
         self.language, self.system_prompt = language, system_prompt
         self.memo, self.calls, self.audio_s = {}, 0, 0.0
+        self.allowed, self._masks = None, {}
+        if languages and not language:
+            # Qwen writes `language <Name><asr_text>` before the text, each name one token.
+            # Only the chosen names are allowed at that step, so it can't pick a third language.
+            tok = self.m._tokenizer
+            self.lang_tok = tok.encode("language", add_special_tokens=False)[0]
+            self.allowed = []
+            for code in languages:
+                name = self.m._language_name(code)
+                ids = tok.encode(" " + name, add_special_tokens=False) if name else []  # " German": one token after "language"
+                if not name or len(ids) != 1:
+                    raise ValueError(f"unsupported language: {code}")
+                self.allowed.append(ids[0])
+
+    def _only_allowed(self, true_lp):
+        """A logits processor: first token `language`, then one of the allowed names. The
+        unrestricted log-probabilities of those two steps go into `true_lp`, so the guard's
+        sureness check sees what the model would have said, not the forced 0."""
+        import mlx.core as mx
+
+        state = {"step": 0}
+
+        def proc(tokens, logits):
+            step = state["step"]
+            state["step"] += 1
+            if step > 1:
+                return logits
+            true_lp.append(logits - mx.logsumexp(logits, axis=-1, keepdims=True))
+            keep = [self.lang_tok] if step == 0 else self.allowed
+            key = (step, logits.shape[-1])
+            if key not in self._masks:
+                m = np.full(logits.shape[-1], -np.inf, dtype=np.float32)
+                m[keep] = 0.0
+                self._masks[key] = mx.array(m)
+            return logits + self._masks[key]
+
+        return proc
 
     def __call__(self, x, a, b):
         key = (a, b)
@@ -56,10 +129,13 @@ class Decoder:
         cap = int(30 + 14 * len(c) / SR)
         lang = self.m._language_name(self.language) if self.language else None
         toks, lps, looped = [], [], False
+        true_lp = []
+        extra = {"logits_processors": [self._only_allowed(true_lp)]} if self.allowed else {}
         for tok, logp in self.m.stream_generate(np.asarray(c), max_tokens=cap,
-                                                system_prompt=self.system_prompt, language=lang):
+                                                system_prompt=self.system_prompt, language=lang, **extra):
             toks.append(int(tok))
-            lps.append(logp[int(tok)])
+            step = len(toks) - 1
+            lps.append(true_lp[step].reshape(-1)[int(tok)] if step < len(true_lp) else logp[int(tok)])
             if self.loop and len(toks) >= 24 and len(toks) % 4 == 0 and repeats(toks):
                 looped = True
                 break
@@ -93,13 +169,14 @@ def windows(P, mn, mx_):
     return W
 
 
-def transcribe(model, x, opts=None, language=None, system_prompt=None, stats=None):
-    """[(start_s, end_s, text)] for one 16 kHz mono float32 track."""
+def transcribe(model, x, opts=None, language=None, system_prompt=None, stats=None, languages=None):
+    """[(start_s, end_s, text)] for one 16 kHz mono float32 track. `language` forces one;
+    `languages` (e.g. ["de", "tr"]) lets Qwen choose per decode among those only."""
     o = {**DEFAULTS, **(opts or {})}
     st = stats if stats is not None else {}
     for k in ("windows", "loops", "short", "low", "split", "leaf"):
         st.setdefault(k, 0)
-    d = Decoder(model, o["loop"], language, system_prompt)
+    d = Decoder(model, o["loop"], language, system_prompt, languages)
     P = pieces(x, gap=o["gap"], min_s=o["smin"], max_s=o["smax"], pad=o["pad"])
 
     def short(k):
@@ -128,7 +205,11 @@ def transcribe(model, x, opts=None, language=None, system_prompt=None, stats=Non
                 st["low"] += 1
                 bad = True
         if not bad:
-            return [(P[i][0] / SR, P[j - 1][1] / SR, L["text"])] if L["text"] else []
+            if not L["text"]:
+                return []
+            if o["spread"] and o["cov"]:
+                return spread(L["text"], leaves(i, j))
+            return [(P[i][0] / SR, P[j - 1][1] / SR, L["text"])]
         st["split"] += 1
         mid = (P[i][0] + P[j - 1][1]) / 2
         w = P[j - 1][1] - P[i][0]
