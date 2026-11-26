@@ -50,3 +50,7 @@ meeting_*.html
 
 # Whisper model cache (if WhisperKit stores anything locally to the project)
 Models/
+
+# Python bytecode
+__pycache__/
+*.pyc

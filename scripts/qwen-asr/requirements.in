@@ -1,0 +1,7 @@
+# Direct needs of the M11 Qwen3-ASR tool, at the versions the model lab scored with.
+# requirements.lock is the full hashed lock: uv pip compile --generate-hashes --python-version 3.12 requirements.in -o requirements.lock
+mlx==0.32.4
+mlx-audio==0.6.8
+numpy==2.5.5
+soundfile==0.14.0
+regex==2026.11.23
