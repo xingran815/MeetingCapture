@@ -82,14 +82,14 @@ class TranscribeTests(unittest.TestCase):
         self.P = pieces(self.x)
         self.assertEqual(len(self.P), 4, "fixture should give 4 pieces")
 
-    def run_it(self, behavior=default_behavior, **kw):
-        m = FakeModel(behavior)
+    def run_it(self, behavior=default_behavior, spread=True, model=None, opts=None, **kw):
+        m = model or FakeModel(behavior)
         st = {}
-        out = guard.transcribe(m, self.x, opts=OPTS, stats=st, **kw)
+        out = guard.transcribe(m, self.x, opts={**OPTS, "spread": spread, **(opts or {})}, stats=st, **kw)
         return m, out, st
 
     def test_good_window_one_result(self):
-        m, out, st = self.run_it()
+        m, out, st = self.run_it(spread=False)
         self.assertEqual(len(out), 1)
         s, e, text = out[0]
         self.assertEqual(s, self.P[0][0] / SR)
@@ -97,10 +97,18 @@ class TranscribeTests(unittest.TestCase):
         self.assertTrue(text.startswith("w1 w2"))
         self.assertEqual((st["windows"], st["split"]), (1, 0))
 
+    def test_good_window_spread_over_its_pieces(self):
+        m, out, st = self.run_it()
+        self.assertEqual((st["windows"], st["split"]), (1, 0))
+        self.assertEqual(len(out), 4)
+        for (s, e, _), (a, b) in zip(out, self.P):
+            self.assertEqual((s, e), (a / SR, b / SR))
+        self.assertEqual(" ".join(t for *_, t in out).split(), [f"w{k}" for k in range(1, 61)])
+
     def test_loop_window_is_split(self):
         def b(audio):
             return (itertools.cycle([1, 2, 3]), -0.1) if long_window(audio) else default_behavior(audio)
-        m, out, st = self.run_it(b)
+        m, out, st = self.run_it(b, spread=False)
         self.assertEqual(st["loops"], 1)
         self.assertEqual(st["split"], 1)
         self.assertEqual(len(out), 2)
@@ -110,32 +118,53 @@ class TranscribeTests(unittest.TestCase):
             self.assertNotIn("w1 w2 w3 w1 w2 w3", t)
             self.assertTrue(t.startswith("w1 w2"))
 
+    def test_loop_window_split_halves_are_spread(self):
+        def b(audio):
+            return (itertools.cycle([1, 2, 3]), -0.1) if long_window(audio) else default_behavior(audio)
+        m, out, st = self.run_it(b)
+        self.assertEqual((st["loops"], st["split"]), (1, 1))
+        self.assertEqual(len(out), 4)  # each half is a good window of two pieces
+        for (s, e, t), (a, bb) in zip(out, self.P):
+            self.assertEqual((s, e), (a / SR, bb / SR))
+            self.assertNotIn("w1 w2 w3 w1 w2 w3", t)
+        self.assertEqual(" ".join(t for *_, t in out[:2]).split(), [f"w{k}" for k in range(1, 31)])
+        self.assertEqual(" ".join(t for *_, t in out[2:]).split(), [f"w{k}" for k in range(1, 31)])
+
     def test_short_text_window_is_split(self):
         def b(audio):
             toks, lp = default_behavior(audio)
             return (toks[: len(toks) // 4], lp) if long_window(audio) else (toks, lp)
-        m, out, st = self.run_it(b)
+        m, out, st = self.run_it(b, spread=False)
         self.assertEqual(st["short"], 1)
         self.assertEqual(st["split"], 1)
         self.assertEqual(len(out), 2)
         self.assertEqual(out[0][2].count("w"), 30)  # two 3 s pieces, 15 words each
+        m, out, st = self.run_it(b)  # spread: the same words, one row per piece
+        self.assertEqual((st["short"], st["split"], len(out)), (1, 1, 4))
+        self.assertEqual([t.count("w") for *_, t in out], [15, 15, 15, 15])
+        self.assertEqual([(s, e) for s, e, _ in out], [(a / SR, bb / SR) for a, bb in self.P])
 
     def test_low_logprob_window_is_split(self):
         def b(audio):
             toks, _ = default_behavior(audio)
             return toks, (-0.5 if long_window(audio) else -0.1)
-        m, out, st = self.run_it(b)
+        m, out, st = self.run_it(b, spread=False)
         self.assertEqual(st["low"], 1)
         self.assertEqual(st["short"], 0)
         self.assertEqual(len(out), 2)
+        m, out, st = self.run_it(b)
+        self.assertEqual((st["low"], st["split"], len(out)), (1, 1, 4))
 
     def test_small_logprob_gap_not_split(self):
         def b(audio):
             toks, _ = default_behavior(audio)
             return toks, (-0.12 if long_window(audio) else -0.1)
-        m, out, st = self.run_it(b)
+        m, out, st = self.run_it(b, spread=False)
         self.assertEqual(st["split"], 0)
         self.assertEqual(len(out), 1)
+        m, out, st = self.run_it(b)
+        self.assertEqual(st["split"], 0)
+        self.assertEqual(len(out), 4)
 
     def test_each_range_decoded_once(self):
         def b(audio):

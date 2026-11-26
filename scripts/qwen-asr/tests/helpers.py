@@ -75,3 +75,66 @@ class FakeModel:
         vec = self.mx.full((VOCAB,), lp)
         for t in itertools.islice(toks, max_tokens):
             yield t, vec
+
+
+LANG_TOK, GERMAN, TURKISH, FRENCH, OTHER = 100, 101, 102, 103, 7
+TOKEN_TABLE = {"language": [LANG_TOK], " German": [GERMAN], " Turkish": [TURKISH], " French": [FRENCH],
+               " Spanish": [104]}
+
+
+class LangTokenizer(FakeTokenizer):
+    """encode() like a HF tokenizer: a name unknown to the table is two tokens."""
+
+    def encode(self, text, add_special_tokens=True):
+        assert add_special_tokens is False
+        return list(TOKEN_TABLE.get(text, [900, 901]))
+
+
+class LangFakeModel(FakeModel):
+    """A FakeModel whose stream_generate runs `logits_processors` on fake logits the way
+    mlx_audio's generate_step does: processor(tokens, logits) once per generated step, then
+    logprobs = logits - logsumexp(logits), then the greedy token. Steps 0 and 1 naturally
+    prefer `pref` (default: a token that is not `language`, then French); later steps prefer
+    the behaviour's text tokens. `raw`/`processed`/`chosen` record every step of the last call."""
+
+    def __init__(self, behavior=default_behavior, pref=(OTHER, FRENCH)):
+        super().__init__(behavior)
+        self._tokenizer = LangTokenizer()
+        self.pref = pref
+        self.kwargs = []
+        self.raw, self.processed, self.chosen = [], [], []
+        self.lang_scores = {FRENCH: 20.0, TURKISH: 5.0, GERMAN: 3.0, LANG_TOK: 1.0, OTHER: 2.0}
+
+    def _language_name(self, code):
+        if code == "zz":
+            return None
+        return {"de": "German", "en": "English", "tr": "Turkish", "fr": "French", "es": "Spanish",
+                "xx": "Foo Bar"}.get(code, code)
+
+    def stream_generate(self, audio, max_tokens=100, system_prompt=None, language=None,
+                        logits_processors=None, **kw):
+        mx = self.mx
+        a = np.asarray(audio)
+        self.kwargs.append(dict(language=language, logits_processors=logits_processors, **kw))
+        self.calls.append(dict(n=len(a), key=(len(a), hashlib.md5(a.tobytes()).hexdigest()),
+                               language=language, system_prompt=system_prompt, max_tokens=max_tokens))
+        toks, lp = self.behavior(a)
+        want = [None, None] + list(itertools.islice(toks, max(0, max_tokens - 2)))
+        self.raw, self.processed, self.chosen = [], [], []
+        for step, nat in enumerate(want[:max_tokens]):
+            base = np.random.default_rng(step).uniform(-1, 1, VOCAB).astype(np.float32) + float(lp)
+            if nat is None:
+                for t, v in self.lang_scores.items():
+                    base[t] = v
+                base[self.pref[step]] = 30.0
+            else:
+                base[nat] = 30.0
+            logits = mx.array(base)[None, :]
+            self.raw.append(base.copy())
+            for p in logits_processors or []:
+                logits = p(self.chosen, logits)
+            self.processed.append(np.array(logits[0]))
+            logprobs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+            tok = int(mx.argmax(logprobs, axis=-1).item())
+            self.chosen.append(tok)
+            yield tok, logprobs[0]
