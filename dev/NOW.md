@@ -1,8 +1,8 @@
 # Now
-Updated: 2026-11-21 · **M8 done: better echo removal on the AEC-Challenge data, full-band neural suppressor trained on real calls too (issue 31).** PR 32 fast-forwarded to `main` at 0bc7a41; issue 31 closed with a comment. Report: `dev/evidence/2026-11-21-m8-report.md`. Decisions D-106, D-107.
+Updated: 2026-11-26 · **M11 built: Qwen3-ASR-1.7B as a Python tool (`scripts/qwen-asr`), 10.4% vs the app's 12.2% on 15 held-out sets, Turkish 82% vs 87%.** Branch `m11-qwen-asr`, not pushed. Report: `dev/evidence/2026-11-26-m11-report.md`. Decision D-116. M10 (`m10-transcription`, stacked on `m9-meeting-prompt`) is paused and unpushed at the user's word.
 
-**Next step:** start issue 28, the "Transcribe this meeting?" prompt when a call starts, in a new session on a new branch from `main`. It has no spec yet: write `docs/specs/08-meeting-prompt.md` first (the mock-up is `dev/tmp/m7-mockups/meeting-prompt-issue28.html`, kept out of the repo), ask the user the open questions, then build on the menu bar extra and `AppModel.perform`. Keep the menu bar item narrow (D-104): a notch hides a wider one.
-**How to check M8:** `scripts/aec-bench/README.md` (benches, training, scoring); the shipped weights come from `nres.py train-mix ... --real-far-only --keep 8` (D-107).
+**Next step:** the 👤 lesson read (Qwen with `--languages de,tr` beside the app's M10 transcript, from the copy in `dev/tmp/m11/lesson`). Then M11 Done-when 2 (`--summarize-only` on a Qwen transcript) and 3 (a 30-minute copy for speed and memory), `/security-review`, reviewer and verifier, then push and PR.
+**How to check M11:** `scripts/qwen-asr/README.md`; tests: `~/.local/share/meetingcapture/qwen/venv/bin/python -I -B -m unittest discover -s scripts/qwen-asr/tests -t scripts/qwen-asr`.
 
 Open loops:
 - **Swift 6.4 (installed 2026-11-21) defaults to the swiftbuild build system.** `check.sh` pins `--build-system native` (deprecated, to be removed in a future SwiftPM); `ci.sh`, `build-app.sh`, `install.sh` don't, and the two systems re-point `.build/debug`. Moving the unit runner to per-target bundles is the lasting fix: issue 33. The user chose to keep Swift 6.4 (Xcode 27.2, updated 2026-11-15) with the native pin until then.
