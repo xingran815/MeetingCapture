@@ -9,6 +9,12 @@ window is split in two at its widest pause, and each half tried again, when:
   - its mean token log-probability is more than `lpd` under that of its short pieces
     (a translation shows up this way).
 A single piece is the last resort. Settings are the lab's tuned ones (final_qwen17).
+
+The pieces are decoded only to check the window, and on test sets that changed the text in 2 of
+60 windows while costing half the time. With `gate_lp` set (M12, off by default), a top-level
+window is trusted without its pieces when its own mean log-probability is at least `gate_lp`,
+it didn't loop, and its tokens per second are at least `gate_rate` x the recording's median;
+its text is then spread over the pieces by their length, not by their decodes (rougher times).
 Each result carries its start time in seconds, so lines can be timed and ordered.
 """
 import re
@@ -18,7 +24,7 @@ import numpy as np
 from .pieces import SR, pieces, units
 
 DEFAULTS = dict(gap=0.3, smin=2.0, smax=20.0, pad=0.1, win_min=40.0, win_max=90.0,
-                loop=True, cov=0.9, lpd=0.04, spread=True)
+                loop=True, cov=0.9, lpd=0.04, spread=True, gate_lp=None, gate_rate=0.6)
 
 
 def repeats(tokens):
@@ -37,15 +43,18 @@ _HAN1 = re.compile(r"[㐀-鿿]")
 _CJK = re.compile(r"[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]")  # Han and CJK punctuation: no space between
 
 
-def spread(text, parts):
+def spread(text, parts, by_time=False):
     """A window's text, which is better than its pieces' own decodes, split back over those
     pieces in proportion to how much each piece's own decode said, so each line keeps its
-    piece's time. Words near a boundary can land one piece early or late (unsure by design)."""
+    piece's time. Words near a boundary can land one piece early or late (unsure by design).
+    `by_time`: in proportion to each piece's length instead (no piece decodes needed). Shares
+    by seconds of speech, and moving boundaries to the nearest sentence end, were tried in M12
+    and placed words no closer to v1's times, so they aren't here."""
     atoms = _ATOM.findall(text)
     if not parts or not atoms:
         return [(parts[0][0], parts[-1][1], text)] if parts else []
     weight = [0.6 if _HAN1.fullmatch(a) else (1.0 if re.search(r"[^\W_]", a) else 0.0) for a in atoms]
-    share = [max(units(t), 0.5) for *_, t in parts]
+    share = [max(b - a, 0.1) for a, b, *_ in parts] if by_time else [max(units(t), 0.5) for *_, t in parts]
     total_w, total_s = sum(weight) or 1.0, sum(share)
     bounds, acc = [], 0.0
     for s in share:
@@ -174,7 +183,7 @@ def transcribe(model, x, opts=None, language=None, system_prompt=None, stats=Non
     `languages` (e.g. ["de", "tr"]) lets Qwen choose per decode among those only."""
     o = {**DEFAULTS, **(opts or {})}
     st = stats if stats is not None else {}
-    for k in ("windows", "loops", "short", "low", "split", "leaf"):
+    for k in ("windows", "loops", "short", "low", "split", "leaf", "gated"):
         st.setdefault(k, 0)
     d = Decoder(model, o["loop"], language, system_prompt, languages)
     P = pieces(x, gap=o["gap"], min_s=o["smin"], max_s=o["smax"], pad=o["pad"])
@@ -216,9 +225,23 @@ def transcribe(model, x, opts=None, language=None, system_prompt=None, stats=Non
         k = max(range(i + 1, j), key=lambda k: (P[k][0] - P[k - 1][1]) / SR - 4 * abs(P[k][0] - mid) / w)
         return rec(i, k) + rec(k, j)
 
+    W = windows(P, o["win_min"], o["win_max"])
+    trusted = [False] * len(W)
+    if o["gate_lp"] is not None and W:
+        tops = [d(x, P[i][0], P[j - 1][1]) for i, j in W]
+        rates = [L["n"] / max((P[j - 1][1] - P[i][0]) / SR, 1e-3) for L, (i, j) in zip(tops, W)]
+        med = float(np.median(rates))
+        trusted = [not L["loop"] and L["text"] != "" and L["lp"] >= o["gate_lp"] and r >= o["gate_rate"] * med
+                   for L, r in zip(tops, rates)]
     out = []
-    for i, j in windows(P, o["win_min"], o["win_max"]):
+    for (i, j), ok in zip(W, trusted):
         st["windows"] += 1
-        out += rec(i, j)
+        if ok:
+            st["gated"] += 1
+            L = d(x, P[i][0], P[j - 1][1])
+            parts = [(P[k][0] / SR, P[k][1] / SR, "") for k in range(i, j)]
+            out += spread(L["text"], parts, by_time=True) if o["spread"] else [(parts[0][0], parts[-1][1], L["text"])]
+        else:
+            out += rec(i, j)
     st["calls"], st["decoded_s"] = d.calls, round(d.audio_s, 1)
     return out
