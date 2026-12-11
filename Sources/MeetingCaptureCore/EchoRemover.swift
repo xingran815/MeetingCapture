@@ -311,7 +311,7 @@ enum EchoRemover {
                     mic: mic, reference: reference, frames: frames, from: centre, count: max(workers, 1), fft: fft)
                 nextFit = 0
             }
-            if let taps = fits[nextFit] { filter = fft.forward(taps) }
+            if let solved = fits[nextFit] { filter = fft.forward(solved) }
             nextFit += 1
             let base = centre - hop
             let start = max(base, 0)
