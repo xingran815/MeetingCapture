@@ -102,7 +102,7 @@ private struct GeneralSettings: View {
             }
             Text(
                 "Detecting can go wrong when a call mixes languages. Choose both and each phrase is written "
-                    + "in the one it's in, which takes up to six times as long."
+                    + "in the one it's in, which takes \(SpeechPin.twoLanguageTime)."
             )
             .font(.mono(11.5)).foregroundStyle(.secondary)
             if !ModelStore.hasWhisperModel(model.settings.whisperModel) {

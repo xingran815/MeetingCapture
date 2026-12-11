@@ -123,6 +123,10 @@ public struct SpeechPin: Equatable, Sendable {
     }
 
     public var codes: [String] { [main] + (second.map { [$0] } ?? []) }
+
+    /// What two languages cost against one, as both front ends say it. Measured 4.4 to 6.5 times on
+    /// Large v3 Turbo, the slower on talk that switches inside sentences (D-117).
+    public static let twoLanguageTime = "up to seven times as long"
     /// `de` or `de,tr`.
     public var text: String { codes.joined(separator: ",") }
 }

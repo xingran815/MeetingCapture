@@ -78,6 +78,7 @@ Every feature was run on and off through the built release binary (`--transcribe
 - Borrowing was seen helping once (TS3003a on Small). No held-out case was found where it hurt, but calls where the two sides really speak different languages aren't in these sets: there an unsure track would take the other side's language.
 - CoSE and part of CS-FLEURS use synthetic voices. The two-language sets are 4 minutes and have made pauses; the AMI meetings are 14 to 30 minutes.
 - Two-language mode can't write a word of the other language inside a sentence any better than one language can, and is slower there; the 1.3-point loss is on such talk.
+- `score.py` counts a line repeated by a different speaker as looped, and reads ASCEND's `[UNK]` as a word no setting can get right (about 0.5 points on that set). Both apply to every setting alike, so no comparison above changes (deep review, low).
 
 Rerun: `scripts/language-bench/README.md` (AMI section). The on/off runs used one-line edits: the guard set to nil, and detection with one window and every guess treated as sure, which is what `main` did.
 
