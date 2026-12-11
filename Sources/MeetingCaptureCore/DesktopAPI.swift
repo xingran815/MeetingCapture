@@ -549,6 +549,28 @@ public final class MeetingProcessor {
     }
 }
 
+/// Tells macOS that a job is work the user is waiting for, for as long as it runs. Without
+/// it, an app whose window is in the background can be napped onto the efficiency cores, and
+/// a job took 417 s where the CLI took 156 s (M12, D-120). The hold ends however `body` ends:
+/// returned, thrown or cancelled.
+public struct ProcessingActivity {
+    let begin: (String) -> NSObjectProtocol
+    let end: (NSObjectProtocol) -> Void
+
+    /// User-initiated, which also keeps the Mac from idle sleep until the job is done.
+    public static let system = ProcessingActivity(
+        begin: { ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: $0) },
+        end: { ProcessInfo.processInfo.endActivity($0) })
+
+    public func during<T>(
+        isolation: isolated (any Actor)? = #isolation, _ reason: String, _ body: () async throws -> T
+    ) async rethrows -> T {
+        let token = begin(reason)
+        defer { end(token) }
+        return try await body()
+    }
+}
+
 // MARK: - Library
 
 /// One recording in the output folder, as the app's library lists it.

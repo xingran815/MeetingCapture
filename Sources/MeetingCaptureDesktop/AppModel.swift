@@ -136,6 +136,9 @@ final class AppModel {
     private(set) var aborting = false
     /// Runs after a recording ends with its parts. Tests replace it so nothing is transcribed.
     var afterRecording: ((_ parts: [URL], _ base: URL) -> Void)?
+    /// Held for the length of each job, so a window in the background doesn't slow it (M12).
+    /// Tests replace it to see it released.
+    var jobHold = ProcessingActivity.system
 
     init() {
         let s = AppSettings.load()
@@ -516,7 +519,7 @@ final class AppModel {
         jobTask?.cancel()
     }
 
-    private func startJob(
+    func startJob(
         kind: Job.Kind, base: URL, title: String, stages: [ProcessingStage],
         run: @escaping (@escaping (MeetingProcessor.Event) -> Void) async -> MeetingProcessor.Result
     ) {
@@ -535,8 +538,10 @@ final class AppModel {
             selection = nil
         }
         jobTask = Task {
-            let result = await run { event in
-                Task { @MainActor [weak self] in self?.apply(event) }
+            let result = await jobHold.during("Processing a recording") {
+                await run { event in
+                    Task { @MainActor [weak self] in self?.apply(event) }
+                }
             }
             finish(result)
         }
