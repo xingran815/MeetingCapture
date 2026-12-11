@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **MeetingCapture** — a local-first macOS meeting helper with a terminal shell (`meetingcapture`) and a SwiftUI desktop app (`MeetingCapture.app`). It records a call and the user's mic on two tracks, removes speaker echo after the call, transcribes locally with WhisperKit, labels speakers, and writes a report (one self-contained HTML page plus `.md` and `.report.json`). Reports run through the user's own `claude`/`codex` subscription CLIs by default; API configurations are optional. Audio and transcription never leave the machine; only redacted transcript text (plus opted-in notes and a group's earlier reports) goes to the model.
 
-State after the refactor (M1–M6): capture, echo removal, transcription, speaker labels, scenario reports, the desktop app, the notebook (rename, notes, edits, delete to the Trash) and groups (shared report context with the "From an earlier report" mark) all work. User docs: `README.md`, `docs/llm-usage.md`, `SECURITY.md`, `docs/parity.md`. Specs for each milestone: `docs/specs/`.
+State after the refactor (M1–M6): capture, echo removal, transcription, speaker labels, scenario reports, the desktop app, the notebook (rename, notes, edits, delete to the Trash) and groups (shared report context with the "From an earlier report" mark) all work. Since then: the Terminal Native UI, menu bar extra and logo (M7), echo removal measured on the AEC-Challenge data with a neural mask (M8), the "Transcribe this meeting?" prompt (M9), a run log, two-language transcription, the repeat guard and transcript history (M10), and echo fits on several cores with no background slowdown (M12). User docs: `README.md`, `docs/llm-usage.md`, `SECURITY.md`, `docs/parity.md`. Specs for each milestone: `docs/specs/`.
 
 ## Build & run
 
@@ -204,7 +204,7 @@ The Settings menu is grouped with dimmed `MenuItem.separator(...)` header rows (
 | **Close every milestone with a report and rules on disk, then start the next one, in a new session, without waiting.** Steps below. | User's rule; only what's in files survives a session. |
 
 ### Closing a milestone, then starting the next
-Order: M1 → M2 → M2.1 → M3 → M3.1 → M3.2 → M4 → M5 → M5.1 → M5.2 → M6.
+Order: M1 → M2 → M2.1 → M3 → M3.1 → M3.2 → M4 → M5 → M5.1 → M5.2 → M6 → M7 → M8 → M9 → M10 → M12.
 
 1. **Save, on the milestone branch, once the verifier (and deep review, where required) has passed:**
    - `dev/evidence/<date>-m<n>-report.md`: what landed, each Done-when with its evidence, every verifier and review finding with the test it became, surprises, what's still unsure, and what the next milestone needs to know.
