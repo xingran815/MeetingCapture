@@ -310,10 +310,14 @@ final class LinearStageFile {
             let start = t * hop
             let count = min(block, total - t)
             let wanted = (count - 1) * hop + size
-            try handle.seek(toOffset: UInt64(start * 4))
-            let data = try handle.read(upToCount: wanted * 4) ?? Data()
             var samples = [Int16](repeating: 0, count: 2 * wanted)
-            samples.withUnsafeMutableBytes { _ = data.copyBytes(to: $0) }
+            // `FileHandle` hands back autoreleased buffers, and nothing drains a pool in this loop,
+            // so four passes over a 30-minute stage file held up to 1.5 GB at once (M12, D-121).
+            try autoreleasepool {
+                try handle.seek(toOffset: UInt64(start * 4))
+                let data = try handle.read(upToCount: wanted * 4) ?? Data()
+                samples.withUnsafeMutableBytes { _ = data.copyBytes(to: $0) }
+            }
             for j in 0..<count {
                 let o = j * hop
                 for i in 0..<size {
