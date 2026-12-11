@@ -25,3 +25,24 @@ scripts/language-bench/bench.sh $B <model folder> both mylabel tune
 ```
 
 Four sets of about 4 minutes, each with a `tune` and a `test` half that share no sentence. Settings are chosen on `tune` only. `score.py` gives the word error rate and, per language, the share of its words that came out right.
+
+## One-language English: AMI (issue 37)
+
+| Source | What is used | Licence |
+|---|---|---|
+| [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/) | the four headsets of ES2004a, IS1009a, TS3003a and EN2002b (663 MB) and the manual annotations 1.6.2 (23 MB): real meetings in English, many speakers not native | CC BY 4.0 |
+
+`ami.py build` turns each meeting into a two-track call (headset 0 as the mic, the other three as the other side), each headset turned down 40 dB outside its own speaker's annotated speech, because every headset also hears the others. `ami.py score` gives word error per track and together, and looped lines.
+
+```bash
+A=dev/tmp/ami; M=https://groups.inf.ed.ac.uk/ami
+mkdir -p $A/download $A/ann
+for m in ES2004a IS1009a TS3003a EN2002b; do for h in 0 1 2 3; do
+  curl -sSLf -o $A/download/$m.Headset-$h.wav $M/AMICorpusMirror/amicorpus/$m/audio/$m.Headset-$h.wav
+done; done
+curl -sSLf -o $A/download/ann.zip $M/AMICorpusAnnotations/ami_public_manual_1.6.2.zip && unzip -q $A/download/ann.zip -d $A/ann
+uv venv -p 3.12 $A/.venv && uv pip install -p $A/.venv/bin/python numpy rapidfuzz
+$A/.venv/bin/python -I scripts/language-bench/ami.py build $A/download $A/ann $A/sets
+# then, for each meeting: MeetingCaptureCLI --transcribe-only <copy of $A/sets/<m>.wav> --model … --model-folder … --no-aec
+$A/.venv/bin/python -I scripts/language-bench/ami.py score $A/sets ES2004a <the .txt beside the copy>
+```

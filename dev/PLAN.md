@@ -1,5 +1,5 @@
 # Plan — MeetingCapture refactor
-Status: refactor done (M1–M6); M7 and M8 done; M9 merged, 👤 check open; M10 in review · mode: 🏢 light production (adopted) · started 2026-11-06 · devkit 0.3.0
+Status: refactor done (M1–M6); M7 and M8 done; M9 merged, 👤 check open; M10 merging, 👤 check open (D-118); next M12, faster echo removal · mode: 🏢 light production (adopted) · started 2026-11-06 · devkit 0.3.0
 
 ## Intention
 For its owner, a professional meeting helper (terminal and macOS app): speaker-labelled transcripts, scenario-based summaries through existing subscriptions, HTML reports, and no email or key leaks.
@@ -29,7 +29,8 @@ For its owner, a professional meeting helper (terminal and macOS app): speaker-l
 | 7 | Terminal Native UI, menu bar extra, logo | #29 (then #28) | `m7-terminal-ui` | yes | reviewer and deep review (Abort moves files, D-103) | **approves both themes and the four menu bar states** | done (approved 2026-11-15) |
 | 8 | Better echo removal, measured on the AEC-Challenge data | #31 | `m8-aec` | yes | deep review and `/security-review` (pipeline, deleted debug files, downloads) | **chose the shipped weights** (D-107) | done |
 | 9 | "Transcribe this meeting?" prompt | #28 | `m9-meeting-prompt` | yes | reviewer and `/security-review` (Apple Events read browser URLs) | **real call: prompt, record, skip** | merged, 👤 open: user chose to check after the merge (D-109) |
-| 10 | Transcripts: log, languages, repeat guard, history | none yet | `m10-transcription` (on PR 35) | yes | reviewer, deep review (replaces transcripts, Trash names) and `/security-review` (log) | **reads a re-transcript of the lesson recording** | in review |
+| 10 | Transcripts: log, languages, repeat guard, history; each feature measured on and off (D-117) | #37 | `m10-transcription` | yes | reviewer, deep review (replaces transcripts, Trash names) and `/security-review` (log) | **reads a re-transcript of the lesson recording** | merging, 👤 open: user chose to check after the merge (D-118) |
+| 12 | Faster processing: echo fits on several cores, no background slowdown | #38 | `m12-…` from `main` | yes | deep review (echo, the pipeline) | by risk | next |
 
 Each milestone's Done-when list is in `docs/specs/0<n>-*.md`. M3.1's is `docs/specs/03.1-faster-checks.md`. M3.2's is `docs/specs/03.2-echo.md`. M5.1's and M5.2's are `docs/specs/05.1-notebook.md` and `docs/specs/05.2-groups.md`. M7's is `docs/specs/07-terminal-ui.md`. M9's is `docs/specs/08-meeting-prompt.md`. M10's is `docs/specs/09-transcription.md`. M8 has no spec: its goals are in issue 31 and its report. Its researcher, developer and reviewer subagents, and its `/goal`-style loop, apply to that milestone only (D-59).
 
