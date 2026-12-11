@@ -579,3 +579,126 @@ final class DesktopReviewFindingTests: AppModelTestCase {
         XCTAssertTrue(finished.isEmpty)
     }
 }
+
+/// M12: the app holds a user-initiated activity for each job, and lets go however it ends.
+@MainActor
+final class AppModelJobHoldTests: AppModelTestCase {
+
+    final class Hold {
+        private(set) var begun = 0
+        private(set) var ended = 0
+        private(set) var maxOpen = 0
+        private(set) var tokens: [NSObject] = []
+        private(set) var endedTokens: [NSObject] = []
+        var open: Int { begun - ended }
+        var activity: ProcessingActivity {
+            ProcessingActivity(
+                begin: { _ in
+                    let t = NSObject()
+                    self.tokens.append(t)
+                    self.begun += 1
+                    self.maxOpen = max(self.maxOpen, self.open)
+                    return t
+                },
+                end: { token in
+                    self.endedTokens.append(token as! NSObject)
+                    self.ended += 1
+                })
+        }
+    }
+
+    /// A run that waits until the test lets it finish (or is cancelled).
+    final class Gate {
+        private var continuation: CheckedContinuation<Void, Never>?
+        private(set) var entered = 0
+        func wait() async {
+            entered += 1
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation = $0 }
+            } onCancel: {
+                Task { @MainActor in self.open() }
+            }
+        }
+        func open() {
+            continuation?.resume()
+            continuation = nil
+        }
+    }
+
+    private func start(_ gate: Gate, name: String, result: MeetingProcessor.Result = .init()) {
+        let base = URL(fileURLWithPath: "/tmp/mc-fake/\(name)")
+        model.startJob(kind: .transcript, base: base, title: name, stages: [.transcribing]) { _ in
+            await gate.wait()
+            return result
+        }
+    }
+
+    func testHoldIsTakenWhileAJobRunsAndReleasedOnceWhenItFinishes() {
+        let hold = Hold()
+        model.jobHold = hold.activity
+        let gate = Gate()
+        start(gate, name: "one")
+        wait("the job's run starts") { gate.entered == 1 }
+        XCTAssertEqual(hold.begun, 1)
+        XCTAssertEqual(hold.ended, 0, "held while the job runs")
+        gate.open()
+        wait("job finishes") { self.model.job?.finished == true }
+        XCTAssertEqual(hold.begun, 1)
+        XCTAssertEqual(hold.ended, 1)
+        XCTAssertTrue(hold.tokens[0] === hold.endedTokens[0])
+    }
+
+    func testHoldIsReleasedOnceWhenTheJobFinishesWithAFailure() {
+        let hold = Hold()
+        model.jobHold = hold.activity
+        let gate = Gate()
+        var failed = MeetingProcessor.Result()
+        failed.failure = "invented failure"
+        failed.failedStage = .transcribing
+        start(gate, name: "bad", result: failed)
+        wait("the job's run starts") { gate.entered == 1 }
+        gate.open()
+        wait("job finishes") { self.model.job?.finished == true }
+        XCTAssertEqual(model.job?.failure, "invented failure")
+        XCTAssertEqual(hold.begun, 1)
+        XCTAssertEqual(hold.ended, 1)
+    }
+
+    func testHoldIsReleasedOnceWhenTheJobIsCancelledWhileItsRunWaits() {
+        let hold = Hold()
+        model.jobHold = hold.activity
+        let gate = Gate()
+        start(gate, name: "cancelled")
+        wait("the job's run starts") { gate.entered == 1 }
+        XCTAssertEqual(hold.open, 1)
+        model.cancelJob()
+        wait("hold released") { hold.ended == 1 }
+        settle()
+        XCTAssertEqual(hold.begun, 1)
+        XCTAssertEqual(hold.ended, 1)
+        gate.open()
+    }
+
+    func testASecondJobWaitsForTheFirstSoTwoHoldsAreNeverOpenAndBothEnd() {
+        let hold = Hold()
+        model.jobHold = hold.activity
+        let first = Gate()
+        let second = Gate()
+        start(first, name: "first")
+        wait("first starts") { first.entered == 1 }
+        start(second, name: "second")
+        XCTAssertEqual(model.waitingCount, 1)
+        settle()
+        XCTAssertEqual(second.entered, 0, "the second job hasn't started")
+        XCTAssertEqual(hold.begun, 1)
+        first.open()
+        wait("second starts") { second.entered == 1 }
+        XCTAssertEqual(hold.begun, 2)
+        XCTAssertEqual(hold.ended, 1, "the first hold ended before the second began")
+        XCTAssertEqual(hold.open, 1)
+        second.open()
+        wait("both done") { hold.ended == 2 }
+        XCTAssertEqual(hold.maxOpen, 1)
+        XCTAssertEqual(hold.begun, 2)
+    }
+}
