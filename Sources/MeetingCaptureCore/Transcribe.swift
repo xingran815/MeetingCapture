@@ -31,7 +31,7 @@ final class Transcriber {
     /// phrase it would start over each time, so then it's the phrases done.
     var fractionCompleted: Double { phraseProgress.value ?? pipe?.progress.fractionCompleted ?? 0 }
 
-    var isMultilingual: Bool { !modelName.contains(".en") }
+    var isMultilingual: Bool { !WhisperModelCatalog.isEnglishOnly(modelName) }
 
     private static let notLoaded = NSError(
         domain: "Transcriber", code: -1,
@@ -163,7 +163,7 @@ final class Transcriber {
         let rate = WhisperKit.sampleRate
         let phrases = SpeechPhrases.find(in: samples, rate: rate)
         guard !phrases.isEmpty else { return nil }
-        phraseProgress.start()
+        phraseProgress.set(0)
         defer { phraseProgress.stop() }
 
         var pieces: [LanguageRuns.Piece] = []
@@ -278,7 +278,7 @@ final class Transcriber {
             return mean.isFinite ? mean : -.infinity
         }
         let filled = candidates.filter { !Self.text($0).isEmpty }
-        let spoken = filled.filter { !isMarker(Self.text($0)) }
+        let spoken = filled.filter(hasWords)
         var best: Candidate?
         for candidate in spoken.isEmpty ? filled : spoken where best.map({ score(candidate) > score($0) }) ?? true {
             best = candidate
@@ -373,12 +373,13 @@ final class Transcriber {
     static func loudestWindows(in samples: [Float], length: Int, step: Int, count: Int) -> [Range<Int>] {
         let first = loudestWindow(in: samples, length: length, step: step)
         guard !first.isEmpty else { return [] }
-        func energy(_ range: Range<Int>) -> Float { samples[range].reduce(0) { $0 + $1 * $1 } }
+        func energy(_ range: Range<Int>) -> Float { sumOfSquares(samples[range]) }
         let floor = energy(first) / 10
         var chosen = [first]
         var rest = samples
         while chosen.count < count {
-            for range in chosen { rest.replaceSubrange(range, with: repeatElement(0, count: range.count)) }
+            // Only the newest window: the earlier ones are already zero.
+            if let range = chosen.last { rest.replaceSubrange(range, with: repeatElement(0, count: range.count)) }
             let next = loudestWindow(in: rest, length: length, step: step)
             guard next.count == length, !chosen.contains(where: { $0.overlaps(next) }), energy(next) > floor else {
                 break
@@ -399,13 +400,15 @@ final class Transcriber {
     }
 }
 
+/// The energy of a stretch of samples, as the phrase and window finders compare it.
+func sumOfSquares(_ samples: ArraySlice<Float>) -> Float { samples.reduce(Float(0)) { $0 + $1 * $1 } }
+
 /// Phrases done, read from the thread that shows progress. Nil when not going by phrase.
 private final class PhraseProgress: @unchecked Sendable {
     private let lock = NSLock()
     private var fraction: Double?
 
     var value: Double? { lock.withLock { fraction } }
-    func start() { lock.withLock { fraction = 0 } }
     func set(_ value: Double) { lock.withLock { fraction = value } }
     func stop() { lock.withLock { fraction = nil } }
 }

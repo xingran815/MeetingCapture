@@ -41,7 +41,7 @@ enum SpeechPhrases {
         let step = Int(hop * Double(rate))
         guard step > 0, samples.count >= step else { return [] }
         let levels = stride(from: 0, through: samples.count - step, by: step).map { start in
-            (samples[start..<(start + step)].reduce(Float(0)) { $0 + $1 * $1 } / Float(step)).squareRoot()
+            (sumOfSquares(samples[start..<(start + step)]) / Float(step)).squareRoot()
         }
         let threshold = threshold(for: levels)
         let soft = softThreshold(for: levels)

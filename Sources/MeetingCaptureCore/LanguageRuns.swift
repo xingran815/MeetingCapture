@@ -113,7 +113,7 @@ enum LanguageRuns {
         var lowest = Float.infinity
         for place in stride(from: cut, through: range.upperBound - least, by: step) {
             let around = max(range.lowerBound, place - step)..<min(range.upperBound, place + step)
-            let energy = samples[around].reduce(Float(0)) { $0 + $1 * $1 }
+            let energy = sumOfSquares(samples[around])
             // Of two equally quiet places, the one nearer the middle.
             let weighted = energy * (1 + 0.5 * Float(abs(place - middle)) / Float(range.count))
             if weighted < lowest {

@@ -189,12 +189,12 @@ struct RecordingPipeline {
                             }
                         } else {
                             echo = "none_found"
-                        }
-                        if echo == "none_found", tracks.soundsLikeNoise.isEmpty {
                             // A noise track has its own note, and wouldn't show an echo anyway.
-                            notes.append(
-                                "\(part.lastPathComponent): no echo could be measured between the tracks, "
-                                    + "so the mic was used as recorded, and its lines may include the other side.")
+                            if tracks.soundsLikeNoise.isEmpty {
+                                notes.append(
+                                    "\(part.lastPathComponent): no echo could be measured between the tracks, "
+                                        + "so the mic was used as recorded, and its lines may include the other side.")
+                            }
                         }
                     } catch {
                         echo = "failed"
@@ -358,11 +358,15 @@ struct RecordingPipeline {
             let choice = SpeechLanguage.Choice(code: pinned, source: .pinned)
             return (choice, choice, [])
         }
-        let heardMic = mic == nil ? nil : await transcriber.detectLanguage(path: mic!.path)
-        let heardSystem = system == nil ? nil : await transcriber.detectLanguage(path: system!.path)
+        var heardMic: LanguageGuess?
+        var heardSystem: LanguageGuess?
+        if let mic { heardMic = await transcriber.detectLanguage(path: mic.path) }
+        if let system { heardSystem = await transcriber.detectLanguage(path: system.path) }
         // What noise was heard as says nothing about the call, so it isn't lent to anyone.
-        let usableMic = noise.contains(AudioTracks.micName) ? nil : heardMic
-        let usableSystem = noise.contains(AudioTracks.systemName) ? nil : heardSystem
+        let micIsNoise = noise.contains(AudioTracks.micName)
+        let systemIsNoise = noise.contains(AudioTracks.systemName)
+        let usableMic = micIsNoise ? nil : heardMic
+        let usableSystem = systemIsNoise ? nil : heardSystem
         var choice = SpeechLanguage.choose(mic: usableMic, system: usableSystem, earlier: known)
         known.add(mic: usableMic, system: usableSystem)
         if choice.mic.source == .none, let heardMic { choice.mic = .init(code: heardMic.code, source: .unsure) }
@@ -370,8 +374,9 @@ struct RecordingPipeline {
             choice.system = .init(code: heardSystem.code, source: .unsure)
         }
         var notes: [String] = []
-        for (track, url, heard, chosen) in [
-            ("mic", mic, heardMic, choice.mic), ("system", system, heardSystem, choice.system),
+        for (track, name, url, heard, chosen, isNoise) in [
+            ("mic", "your mic", mic, heardMic, choice.mic, micIsNoise),
+            ("system", "the other side", system, heardSystem, choice.system, systemIsNoise),
         ] where url != nil {
             log?.write(
                 "language",
@@ -384,12 +389,10 @@ struct RecordingPipeline {
             guard let used = chosen.code, chosen.source == .borrowed || chosen.source == .unsure,
                 chosen.source == .unsure || heard?.code != used
             else { continue }
-            let name = track == "mic" ? "your mic" : "the other side"
             let percent = Int(((heard?.probability ?? 0) * 100).rounded())
             let guess = heard.map { "best guess \($0.code), \(percent)% sure" } ?? "no guess"
             let reason =
                 chosen.source == .borrowed ? "\(used), as elsewhere in this recording" : "\(used), the likeliest"
-            let isNoise = noise.contains(track == "mic" ? AudioTracks.micName : AudioTracks.systemName)
             let why = isNoise ? "can't be told, because it sounds like noise" : "wasn't clear (\(guess))"
             notes.append(
                 "the language of \(name) \(why), so it was transcribed as \(reason). "

@@ -455,7 +455,7 @@ final class AppModel {
     }
 
     /// An English-only speech model has no other language to run in.
-    var canChooseLanguage: Bool { !settings.whisperModel.contains(".en") }
+    var canChooseLanguage: Bool { !WhisperModelCatalog.isEnglishOnly(settings.whisperModel) }
 
     func showLog() {
         let folder = RunLog.defaultFolder

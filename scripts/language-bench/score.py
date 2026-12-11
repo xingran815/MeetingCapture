@@ -6,6 +6,7 @@ language, the share of its reference words that came out right.
 """
 import re, sys, unicodedata, json
 
+PREFIX = re.compile(r"^\[[\d:]+\]\s*[^:]{1,20}:\s*")
 NO_SPACES = re.compile(r"[฀-๿぀-ヿ㐀-鿿]")
 
 def words(text):
@@ -30,13 +31,13 @@ def reference(path):
 
 def hypothesis(path):
     lines = [l for l in open(path, encoding="utf-8") if l.strip()]
-    return words(" ".join(re.sub(r"^\[[\d:]+\]\s*[^:]{1,20}:\s*", "", l) for l in lines))
+    return words(" ".join(PREFIX.sub("", l) for l in lines))
 
 def looped(path):
     """Lines of four words or more that repeat an earlier line word for word."""
     seen, repeats = set(), 0
     for l in open(path, encoding="utf-8"):
-        w = words(re.sub(r"^\[[\d:]+\]\s*[^:]{1,20}:\s*", "", l))
+        w = words(PREFIX.sub("", l))
         if len(w) >= 4 and " ".join(w) in seen: repeats += 1
         seen.add(" ".join(w))
     return repeats

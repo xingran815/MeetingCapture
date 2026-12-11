@@ -257,7 +257,7 @@ final class Shell {
             MenuItem(key: "t", label: "Transcribe again", enabled: !entry.audioFiles.isEmpty),
             MenuItem(
                 key: "y", label: "Transcribe again in another language",
-                enabled: !entry.audioFiles.isEmpty && !config.whisperModel.contains(".en")),
+                enabled: !entry.audioFiles.isEmpty && !WhisperModelCatalog.isEnglishOnly(config.whisperModel)),
             MenuItem(key: "w", label: "Write the report again", enabled: entry.hasTranscript),
             MenuItem(key: "s", label: "Rename or merge speakers", enabled: entry.hasTranscript),
             MenuItem(key: "r", label: "Rename the title"),
@@ -715,7 +715,7 @@ final class Shell {
                 MenuItem(
                     key: "g",
                     label:
-                        "Speech language         [\(c.whisperModel.contains(".en") ? "English only" : c.speechPin?.text ?? "detect")]"
+                        "Speech language         [\(WhisperModelCatalog.isEnglishOnly(c.whisperModel) ? "English only" : c.speechPin?.text ?? "detect")]"
                 ),
                 MenuItem(key: "2", label: "Safety cap (minutes)    [\(c.defaultDurationMinutes)]"),
                 MenuItem(key: "3", label: "Output directory        [\(c.outputDirectory)]"),
@@ -1132,7 +1132,7 @@ final class Shell {
     /// pinning when wrong and still works. Pinning is only useful if
     /// auto-detection picks the wrong language.
     private func promptWhisperLanguageIfNeeded() {
-        guard !config.whisperModel.contains(".en") else {
+        guard !WhisperModelCatalog.isEnglishOnly(config.whisperModel) else {
             print("\(config.whisperModel) only knows English.")
             return
         }

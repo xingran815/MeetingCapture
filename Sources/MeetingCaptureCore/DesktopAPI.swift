@@ -141,8 +141,11 @@ public enum WhisperModelCatalog {
             id: "openai_whisper-medium", title: "Medium, multilingual", blurb: "slower, more accurate", approxMB: 1400),
         .init(
             id: "openai_whisper-large-v3-v20240930_626MB", title: "Large v3 Turbo, multilingual",
-            blurb: "multilingual, best in our one test", approxMB: 630),
+            blurb: "most accurate measured, about twice as slow", approxMB: 630),
     ]
+
+    /// `.en` models know only English, so a language can't be chosen for them.
+    public static func isEnglishOnly(_ id: String) -> Bool { id.contains(".en") }
 
     /// A model id is safe to pass on: the listed ones, or a custom one of plain characters.
     public static func isValidID(_ id: String) -> Bool {
@@ -371,18 +374,16 @@ public final class MeetingProcessor {
         let base = first.deletingLastPathComponent().appendingPathComponent(
             RecordingFiles.baseName(of: first.deletingPathExtension().lastPathComponent))
         let started = logStart("transcript", base: base, languages: languages)
-        let result = await transcribing(first, languages: languages, onEvent: onEvent)
+        let result = await transcribing(first, base: base, languages: languages, onEvent: onEvent)
         logEnd("transcript", base: base, result, since: started)
         return result
     }
 
     private func transcribing(
-        _ first: URL, languages: SpeechPin?, onEvent: @escaping (Event) -> Void
+        _ first: URL, base: URL, languages: SpeechPin?, onEvent: @escaping (Event) -> Void
     ) async -> Result {
         var result = Result()
         let parts = RecordingFiles.allParts(of: first.path).map { URL(fileURLWithPath: $0) }
-        let name = RecordingFiles.baseName(of: first.deletingPathExtension().lastPathComponent)
-        let base = first.deletingLastPathComponent().appendingPathComponent(name)
         do {
             let transcriber = try await loadTranscriber(languages: languages)
             let watch = watchProgress(transcriber, onEvent: onEvent)
@@ -510,7 +511,7 @@ public final class MeetingProcessor {
             [
                 "job": .token(kind), "recording": RunLog.recording(base), "model": .token(config.whisperModel),
                 "pinned": .token(
-                    config.whisperModel.contains(".en")
+                    WhisperModelCatalog.isEnglishOnly(config.whisperModel)
                         ? "en" : (languages ?? config.speechPin)?.codes.joined(separator: "-") ?? "none"),
                 "echo_removal": .flag(config.aecEnabled), "route": .token(config.llmRoute.rawValue),
                 "redaction": .flag(config.redactionEnabled), "pid": .int(Int(getpid())),
