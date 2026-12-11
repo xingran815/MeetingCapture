@@ -66,7 +66,7 @@ blocks() {
     local out
     if out="$(git commit -qm "test: seed" 2>&1)"; then
         bad "$1: commit went through"; git reset -q --hard HEAD~1
-    elif printf '%s' "$out" | grep -q "\[$2\]"; then
+    elif grep -q "\[$2\]" <<< "$out"; then
         ok "$1 blocked by [$2]"
     else
         bad "$1: refused, but rule [$2] not named" "$out"
@@ -151,7 +151,7 @@ printf 'x\n' > ok.md; git add ok.md
 TRAILER="Co-Authored""-By: Claude <noreply@anthropic.com>"
 if out="$(git commit -qm "$(printf 'feat: x\n\n%s' "$TRAILER")" 2>&1)"; then
     bad "AI attribution: commit went through"; git reset -q --hard HEAD~1
-elif printf '%s' "$out" | grep -q '\[ai-attribution\]'; then ok "AI attribution blocked by [ai-attribution]"
+elif grep -q '\[ai-attribution\]' <<< "$out"; then ok "AI attribution blocked by [ai-attribution]"
 else bad "AI attribution: rule not named" "$out"; fi
 git reset -q --hard HEAD; git clean -qfd -e scripts -e .githooks
 
@@ -159,14 +159,14 @@ git reset -q --hard HEAD; git clean -qfd -e scripts -e .githooks
 printf 'x\n' > ok.md; git add ok.md
 if out="$(git -c user.email="jo""@realmail.net" commit -qm "feat: x" 2>&1)"; then
     bad "private author email: commit went through"; git reset -q --hard HEAD~1
-elif printf '%s' "$out" | grep -q '\[identity-author\]'; then ok "private author email blocked by [identity-author]"
+elif grep -q '\[identity-author\]' <<< "$out"; then ok "private author email blocked by [identity-author]"
 else bad "private author email: rule not named" "$out"; fi
 git reset -q --hard HEAD; git clean -qfd -e scripts -e .githooks
 
 # Findings never echo the value.
 printf 'key is %s\n' "$KEY" > note.md; git add note.md
 out="$(scripts/sweep.sh --staged 2>&1)"
-if printf '%s' "$out" | grep -qF "$KEY"; then bad "sweep output contains the matched value"; else ok "sweep output masks the value"; fi
+if grep -qF "$KEY" <<< "$out"; then bad "sweep output contains the matched value"; else ok "sweep output masks the value"; fi
 git reset -q --hard HEAD; git clean -qfd -e scripts -e .githooks
 
 # Allowlist passes only the exact value.
@@ -194,7 +194,7 @@ git reset -q HEAD; rm -f ok2.md
 mv scripts/lint.sh "$WORK/lint.keep"
 printf 'y\n' > ok2.md; git add ok2.md
 if out="$(git commit -qm "docs: y" 2>&1)"; then bad "commit passed with lint.sh missing"; git reset -q --hard HEAD~1
-elif printf '%s' "$out" | grep -q 'scripts/lint.sh is missing'; then ok "commit refused with lint.sh missing"
+elif grep -q 'scripts/lint.sh is missing' <<< "$out"; then ok "commit refused with lint.sh missing"
 else bad "commit with lint.sh missing: refused for another reason" "$out"; fi
 mv "$WORK/lint.keep" scripts/lint.sh
 git reset -q HEAD; rm -f ok2.md
@@ -207,7 +207,7 @@ if [ "$(cat "$STUB_TRACE")" = "lint --staged" ]; then ok "pre-commit calls lint.
 
 printf 'z\n' > ok4.md; git add ok4.md
 if out="$(STUB_FAIL_LINT=1 git commit -qm "docs: z" 2>&1)"; then bad "commit passed with a failing lint"; git reset -q --hard HEAD~1
-elif printf '%s' "$out" | grep -q 'seeded failure'; then ok "commit refused when lint fails (hook uses lint)"
+elif grep -q 'seeded failure' <<< "$out"; then ok "commit refused when lint fails (hook uses lint)"
 else bad "failing lint: refused for another reason" "$out"; fi
 git reset -q HEAD; rm -f ok4.md
 
@@ -241,7 +241,7 @@ git switch -q main; git branch -q -D unitfail
 
 mv scripts/sweep.sh "$WORK/sweep.keep"
 if out="$(git push --dry-run origin main 2>&1)"; then bad "push passed with sweep.sh missing"
-elif printf '%s' "$out" | grep -q 'scripts/sweep.sh is missing'; then ok "push refused with sweep.sh missing"
+elif grep -q 'scripts/sweep.sh is missing' <<< "$out"; then ok "push refused with sweep.sh missing"
 else bad "sweep.sh missing: refused for another reason" "$out"; fi
 mv "$WORK/sweep.keep" scripts/sweep.sh
 
@@ -249,14 +249,14 @@ git switch -q -c feature/coding-interview
 printf 'interview\n' > i.md; git add i.md; git commit -qm "feat: private mode"
 if out="$(git push --dry-run origin feature/coding-interview 2>&1)"; then
     bad "push of protected branch went through"
-elif printf '%s' "$out" | grep -q '\[branch-rule\]'; then ok "protected branch refused by [branch-rule] (dry run)"
+elif grep -q '\[branch-rule\]' <<< "$out"; then ok "protected branch refused by [branch-rule] (dry run)"
 else bad "protected branch: rule not named" "$out"; fi
 
 git switch -q -c innocent-name
 printf 'more\n' > j.md; git add j.md; git commit -qm "feat: more"
 if out="$(git push --dry-run origin innocent-name 2>&1)"; then
     bad "branch descending from the protected one went through"
-elif printf '%s' "$out" | grep -q '\[branch-rule\]'; then ok "descendant branch refused by [branch-rule]"
+elif grep -q '\[branch-rule\]' <<< "$out"; then ok "descendant branch refused by [branch-rule]"
 else bad "descendant: rule not named" "$out"; fi
 
 if out="$(git push --dry-run origin innocent-name:refs/heads/feature/coding-interview 2>&1)"; then
@@ -270,7 +270,7 @@ printf 'x\n' > k.md; git add k.md
 git -c core.hooksPath=/dev/null -c user.email="jo""@realmail.net" commit -qm "feat: bad author"
 : > "$STUB_TRACE"
 if out="$(git push --dry-run origin sneaky 2>&1)"; then bad "bad author went through at push"
-elif printf '%s' "$out" | grep -q '\[identity-author\]'; then ok "bad author refused at push"
+elif grep -q '\[identity-author\]' <<< "$out"; then ok "bad author refused at push"
 else bad "bad author: rule not named" "$out"; fi
 trace="$(cat "$STUB_TRACE")"
 if [ -z "$trace" ]; then ok "a sweep refusal blocks the push and check.sh is not called"; else bad "check.sh ran although the sweep refused the push" "$trace"; fi
@@ -278,7 +278,7 @@ git reset -q --hard main
 printf 'key %s\n' "$KEY" > k.md; git add k.md
 git -c core.hooksPath=/dev/null commit -qm "feat: bad diff"
 if out="$(git push --dry-run origin sneaky 2>&1)"; then bad "key in an outgoing diff went through"
-elif printf '%s' "$out" | grep -q '\[secret-openai-style\]'; then ok "key in an outgoing diff refused"
+elif grep -q '\[secret-openai-style\]' <<< "$out"; then ok "key in an outgoing diff refused"
 else bad "outgoing key: rule not named" "$out"; fi
 
 # ─── The protected-commit list (D-62), catching what the branch name can't ───
@@ -300,7 +300,7 @@ git switch -q -c nolist
 printf 'n\n' > n.md; git add n.md; git commit -qm "feat: n"
 mv "$LIST" "$WORK/list.keep"
 if out="$(git push --dry-run origin nolist 2>&1)"; then bad "push passed with the list missing"
-elif printf '%s' "$out" | grep -q '\[branch-rule\].*protected-commits.sha256 is missing'; then ok "push refused with the list missing, by [branch-rule]"
+elif grep -q '\[branch-rule\].*protected-commits.sha256 is missing' <<< "$out"; then ok "push refused with the list missing, by [branch-rule]"
 else bad "list missing: rule or reason not named" "$out"; fi
 mv "$WORK/list.keep" "$LIST"
 git switch -q main; git branch -q -D nolist
@@ -316,12 +316,12 @@ printf '%s\n' "$SEEDED_HASH" > "$LIST"
 git add "$LIST"; git commit -qm "chore: list the private commit"
 git branch -q -m seeded harmless-name
 if [ "$(git rev-parse HEAD~1)" = "$SEEDED" ]; then ok "list commit left the seeded commit's id alone"; else bad "seeded commit id changed"; fi
-if git for-each-ref --format='%(refname)' | grep -q 'coding-interview'; then bad "a ref with the protected name still exists"; else ok "no ref carries the protected name"; fi
+if grep -q 'coding-interview' <<< "$(git for-each-ref --format='%(refname)')"; then bad "a ref with the protected name still exists"; else ok "no ref carries the protected name"; fi
 if out="$(git push --dry-run origin harmless-name 2>&1)"; then bad "renamed copy went through"
-elif printf '%s' "$out" | grep -q '\[branch-rule\].*contains a commit from'; then ok "renamed copy refused by [branch-rule] via the list"
+elif grep -q '\[branch-rule\].*contains a commit from' <<< "$out"; then ok "renamed copy refused by [branch-rule] via the list"
 else bad "renamed copy: rule or reason not named" "$out"; fi
-if printf '%s' "$out" | grep -qF "$SEEDED" || printf '%s' "$out" | grep -qF "$SEEDED_HASH" \
-    || printf '%s' "$out" | grep -qF "${SEEDED:0:12}"; then
+if grep -qF "$SEEDED" <<< "$out" || grep -qF "$SEEDED_HASH" <<< "$out" \
+    || grep -qF "${SEEDED:0:12}" <<< "$out"; then
     bad "refusal output names the commit id or its hash"
 else ok "refusal output has neither the commit id nor its hash"; fi
 if out="$(git push --dry-run origin harmless-name:other-remote-name 2>&1)"; then bad "renamed copy went through under another remote name"; else ok "renamed copy refused under another remote name too"; fi
@@ -343,7 +343,7 @@ make_merge() {
 make_merge mkey merge-note.md "key is $KEY"
 if [ "$(git rev-list --parents -n1 HEAD | wc -w | tr -d ' ')" = "3" ]; then ok "the seeded commit is a merge"; else bad "seeded commit isn't a merge"; fi
 if out="$(git push --dry-run origin mkey-a 2>&1)"; then bad "Finding (M3.1): key added only by a merge went through"
-elif printf '%s' "$out" | grep -qF '[secret-openai-style]'; then ok "Finding (M3.1): key added only by a merge refused by [secret-openai-style]"
+elif grep -qF '[secret-openai-style]' <<< "$out"; then ok "Finding (M3.1): key added only by a merge refused by [secret-openai-style]"
 else bad "merge key: rule not named" "$out"; fi
 git switch -q main
 
@@ -358,10 +358,10 @@ n=0
 for f in "rec/call.caf" "会议.m4a" "会议_transcript.txt" "录音 2.WAV"; do
     n=$((n+1)); make_audio_commit "aud$n" "$f"
     if out="$(git push --dry-run origin "aud$n" 2>&1)"; then bad "security review M3.2: push adding $f went through"
-    elif printf '%s' "$out" | grep -qF '[sensitive-file]'; then ok "security review M3.2: push adding $f refused by [sensitive-file]"
+    elif grep -qF '[sensitive-file]' <<< "$out"; then ok "security review M3.2: push adding $f refused by [sensitive-file]"
     else bad "push adding $f: rule not named" "$out"; fi
     if out="$(scripts/sweep.sh --tree 2>&1)"; then bad "security review M3.2: --tree passed with $f"
-    elif printf '%s' "$out" | grep -qF '[sensitive-file]'; then ok "security review M3.2: --tree refuses $f"
+    elif grep -qF '[sensitive-file]' <<< "$out"; then ok "security review M3.2: --tree refuses $f"
     else bad "--tree $f: rule not named" "$out"; fi
     git switch -q main
 done
@@ -369,7 +369,7 @@ git reset -q --hard main; git clean -qfd -e scripts -e .githooks
 
 make_merge mwav merge-call.wav "RIFF"
 if out="$(git push --dry-run origin mwav-a 2>&1)"; then bad "Finding (M3.1): sensitive file added only by a merge went through"
-elif printf '%s' "$out" | grep -qF '[sensitive-file]'; then ok "Finding (M3.1): sensitive file added only by a merge refused by [sensitive-file]"
+elif grep -qF '[sensitive-file]' <<< "$out"; then ok "Finding (M3.1): sensitive file added only by a merge refused by [sensitive-file]"
 else bad "merge wav: rule not named" "$out"; fi
 git switch -q main
 
@@ -385,13 +385,13 @@ printf 'h\n' > h.md; git add h.md; git commit -qm "feat: h"
 printf 'dirty\n' > dirty.txt
 out="$(git push --dry-run origin headpush 2>&1)"; rc=$?
 if [ "$rc" -ne 0 ]; then bad "push with a dirty tree refused" "$out"
-elif printf '%s' "$out" | grep -qF "$NOTE"; then bad "working-copy note still printed" "$out"
+elif grep -qF "$NOTE" <<< "$out"; then bad "working-copy note still printed" "$out"
 else ok "no working-copy note for a dirty tree"; fi
 rm -f dirty.txt
 git switch -q main
 out="$(git push --dry-run origin headpush 2>&1)"; rc=$?
 if [ "$rc" -ne 0 ]; then bad "push of another sha refused" "$out"
-elif printf '%s' "$out" | grep -qF "$NOTE"; then bad "working-copy note printed for another sha" "$out"
+elif grep -qF "$NOTE" <<< "$out"; then bad "working-copy note printed for another sha" "$out"
 else ok "no working-copy note when the pushed sha isn't HEAD"; fi
 git push -q origin headpush >/dev/null 2>&1
 out="$(git push --dry-run origin :headpush 2>&1)"; rc=$?

@@ -129,7 +129,7 @@ case "$3" in
     *EchoPipelineSlowTests) dep="MeetingCaptureCoreTests.WavTests" ;;
     *EchoRemoverSlowTests) dep="MeetingCaptureCoreTests.EchoPipelineSlowTests" ;;
 esac
-if [ -n "$dep" ] && printf '%s\n' "$LIST" | grep -qF "$dep/"; then
+if [ -n "$dep" ] && grep -qF "$dep/" <<< "$LIST"; then
     for _ in $(seq 100); do grep -qxF "xcrun xctest -XCTest $dep ${4##*/}" "$STUB_TRACE" && break; sleep 0.05; done
 fi
 n="$(printf '%s\n' "$LIST" | awk -v c="$3" 'BEGIN{split(c,a,",");for(i in a)w[a[i]]=1} {split($0,p,"/"); if(p[1] in w)k++} END{print k+0}')"
@@ -288,7 +288,7 @@ for mode in --unit --production --full --live; do
         elif [ "$(cat "$STUB_TRACE")" != "$(cat "$WORK/want")" ]; then
             bad "$mode: failing '$line' didn't stop the run" "got:
 $(cat "$STUB_TRACE")"
-        elif printf '%s' "$OUT" | grep -q 'passed in'; then
+        elif grep -q 'passed in' <<< "$OUT"; then
             bad "$mode: failing '$line' still printed a pass" "$OUT"
         else
             ok "$mode stops at failing '$line'"
@@ -329,12 +329,12 @@ rm -f dev/tmp/timing.log
 OUT="$(CI=1 PATH="$WORK/bin:$PATH" STUB_FAIL="" scripts/check.sh --unit 2>&1)"; RC=$?
 if [ "$RC" -ne 0 ]; then bad "CI run failed" "$OUT"
 elif [ -e dev/tmp/timing.log ]; then bad "CI=1 still wrote dev/tmp/timing.log"
-elif printf '%s\n' "$OUT" | grep -qE '^timing: build [0-9]+s$' \
-    && printf '%s\n' "$OUT" | grep -qE '^timing: unit tests [0-9]+s$' \
-    && printf '%s\n' "$OUT" | grep -qE '^timing: check --unit total [0-9]+s$'; then
+elif grep -qE '^timing: build [0-9]+s$' <<< "$OUT" \
+    && grep -qE '^timing: unit tests [0-9]+s$' <<< "$OUT" \
+    && grep -qE '^timing: check --unit total [0-9]+s$' <<< "$OUT"; then
     ok "CI=1 writes no file and shows 'timing: name Ns' on stdout"
 else bad "CI=1 timing lines missing from stdout" "$OUT"; fi
-if printf '%s' "$OUT" | grep -F "$SEED_SECRET" | grep -q '^timing:'; then bad "CI timing line carried stub output"
+if grep -q '^timing:' <<< "$(grep -F "$SEED_SECRET" <<< "$OUT")"; then bad "CI timing line carried stub output"
 else ok "CI timing lines carry no stub output"; fi
 
 # ─── The --full / --live record ──────────────────────────────────────────────
@@ -416,8 +416,8 @@ FAIL=""
 # ─── The unit step: a queue of xctest jobs, every test counted (D-77) ────────
 unit_fails() {  # label wanted-message-or-empty
     if [ "$RC" -eq 0 ]; then bad "$1: exited 0" "$OUT"
-    elif [ -n "${2:-}" ] && ! printf '%s' "$OUT" | grep -qF "$2"; then bad "$1: exit $RC but no '$2'" "$OUT"
-    elif printf '%s' "$OUT" | grep -q 'passed in'; then bad "$1: printed a pass" "$OUT"
+    elif [ -n "${2:-}" ] && ! grep -qF "$2" <<< "$OUT"; then bad "$1: exit $RC but no '$2'" "$OUT"
+    elif grep -q 'passed in' <<< "$OUT"; then bad "$1: printed a pass" "$OUT"
     else ok "$1"; fi
 }
 xc_line() { printf 'xcrun xctest -XCTest %s %s' "$1" "$BUNDLE"; }
@@ -447,7 +447,7 @@ FAIL=""; check_cmd --unit
 if [ -f dev/tmp/unit/job1.log ] && [ -f dev/tmp/unit/job5.log ] && [ ! -e dev/tmp/unit/job6.log ] && [ ! -e dev/tmp/unit-slow.log ]; then
     ok "each job logs to dev/tmp/unit/job<n>.log"
 else bad "unit job logs wrong" "$(ls dev/tmp dev/tmp/unit 2>&1)"; fi
-if printf '%s\n' "$OUT" | grep -qxF "unit: ran 7 of 7 tests in 5 jobs on 2 workers"; then ok "the unit step prints the count line"
+if grep -qxF "unit: ran 7 of 7 tests in 5 jobs on 2 workers" <<< "$OUT"; then ok "the unit step prints the count line"
 else bad "count line missing" "$OUT"; fi
 
 # Biggest first: the two ordinary jobs are queued before the slow classes; at most 2 jobs at once;
@@ -513,7 +513,7 @@ unit_fails "a missing test bundle fails" "couldn't list the tests"
 mv "$WORK/bundle.keep" ".build/debug/$BUNDLE"
 FAIL=""; STUB_LIST="MeetingCaptureCoreTests.EchoRemoverSlowTests/testAlpha
 MeetingCaptureCoreTests.EchoPipelineSlowTests/testZeta" run_check scripts/check.sh --unit
-if [ "$RC" -eq 0 ] && [ "$(grep -c '^xcrun' "$STUB_TRACE")" = 2 ] && printf '%s\n' "$OUT" | grep -qF "ran 2 of 2 tests in 2 jobs"; then
+if [ "$RC" -eq 0 ] && [ "$(grep -c '^xcrun' "$STUB_TRACE")" = 2 ] && grep -qF "ran 2 of 2 tests in 2 jobs" <<< "$OUT"; then
     ok "a listing of only slow classes runs just their jobs"
 else bad "only-slow listing: rc $RC" "$OUT"; fi
 FAIL=""; STUB_LIST="MeetingCaptureCoreTests.WavTests/testGamma
@@ -529,8 +529,8 @@ FAIL=""; STUB_LIST="MeetingCaptureCoreTests.M4AArchiveTests/testOne
 MeetingCaptureCoreTests.M4AArchiveTests/testTwo
 MeetingCaptureCoreTests.Echo_2SlowTests/testThree
 MeetingCaptureCoreTests.WavTests/testGamma" run_check scripts/check.sh --unit
-if [ "$RC" -eq 0 ] && printf '%s\n' "$OUT" | grep -qF "unit: ran 4 of 4 tests in 3 jobs" \
-    && grep -E '^xcrun' "$STUB_TRACE" | grep -qF "MeetingCaptureCoreTests.M4AArchiveTests" \
+if [ "$RC" -eq 0 ] && grep -qF "unit: ran 4 of 4 tests in 3 jobs" <<< "$OUT" \
+    && grep -qF "MeetingCaptureCoreTests.M4AArchiveTests" <<< "$(grep -E '^xcrun' "$STUB_TRACE")" \
     && grep -qxF "$(xc_line "MeetingCaptureCoreTests.Echo_2SlowTests")" "$STUB_TRACE"; then
     ok "a class name with a digit or underscore (M4AArchiveTests, Echo_2SlowTests) is run and counted"
 else bad "digit/underscore class names: rc $RC" "$OUT
@@ -546,7 +546,7 @@ rm .build/debug && mv .build/real-debug .build/debug
 # Bug 2: a job with one test prints "Executed 1 test," (singular); it is counted.
 FAIL=""; STUB_LIST="MeetingCaptureCoreTests.EchoRemoverSlowTests/testAlpha
 MeetingCaptureCoreTests.WavTests/testGamma" run_check scripts/check.sh --unit
-if [ "$RC" -eq 0 ] && printf '%s\n' "$OUT" | grep -qxF "unit: ran 2 of 2 tests in 2 jobs on 2 workers" \
+if [ "$RC" -eq 0 ] && grep -qxF "unit: ran 2 of 2 tests in 2 jobs on 2 workers" <<< "$OUT" \
     && grep -q 'Executed 1 test,' dev/tmp/unit/job1.log && ! grep -q 'Executed 1 tests' dev/tmp/unit/job1.log; then
     ok "check.sh counts a job whose xctest prints 'Executed 1 test,' (singular)"
 else bad "singular 'Executed 1 test' not counted: rc $RC" "$OUT"; fi
@@ -568,7 +568,7 @@ for w in "" 3; do
     nfast="$(grep -E '^xcrun' "$STUB_TRACE" | grep -vc 'SlowTests')"
     if [ "$RC" -eq 0 ] && [ "$max" = "$want" ] && [ "$nfast" = "$want" ]; then ok "$label workers: at most $want jobs live at once, the ordinary classes split $want ways"
     else bad "$label workers: rc $RC, most live '$max', ordinary jobs '$nfast' (wanted $want)" "$(cat "$STUB_TRACE")"; fi
-    if printf '%s\n' "$OUT" | grep -qxF "unit: ran 7 of 7 tests in $((want + 1)) jobs on $want workers"; then ok "$label workers: the count line says $want workers"
+    if grep -qxF "unit: ran 7 of 7 tests in $((want + 1)) jobs on $want workers" <<< "$OUT"; then ok "$label workers: the count line says $want workers"
     else bad "$label workers: count line wrong" "$OUT"; fi
 done
 # Class i goes to job (i-1) % workers: with 4 workers, A and E share job 1; the others have one each.
@@ -592,13 +592,13 @@ if [ "$RC" -eq 0 ]; then ok "the unit step passes again with healthy stubs"; els
 # ─── CI wiring: ci.sh cache-id ───────────────────────────────────────────────
 cache_id() { env -u CI PATH="$WORK/bin:$PATH" STUB_SWIFT_VERSION="${1:-1}" scripts/ci.sh cache-id 2>&1; }
 id1="$(cache_id)"
-if [ "$(printf '%s\n' "$id1" | wc -l | tr -d ' ')" = "1" ] && printf '%s' "$id1" | grep -qE '^id=[0-9a-f]{16}$'; then
+if [ "$(printf '%s\n' "$id1" | wc -l | tr -d ' ')" = "1" ] && grep -qE '^id=[0-9a-f]{16}$' <<< "$id1"; then
     ok "cache-id prints exactly one id=<16 hex> line"
 else bad "cache-id output wrong" "$id1"; fi
 if [ "$(cache_id)" = "$id1" ]; then ok "cache-id is stable for the same inputs"; else bad "cache-id changed with no input change"; fi
 printf '{"pins": [{"identity": "probe"}], "version": 3}\n' > Package.resolved
 id2="$(cache_id)"
-if printf '%s' "$id2" | grep -qE '^id=[0-9a-f]{16}$' && [ "$id2" != "$id1" ]; then ok "cache-id changes when Package.resolved changes"
+if grep -qE '^id=[0-9a-f]{16}$' <<< "$id2" && [ "$id2" != "$id1" ]; then ok "cache-id changes when Package.resolved changes"
 else bad "cache-id didn't change with Package.resolved" "$id1 / $id2"; fi
 if [ "$(cache_id 2)" != "$id2" ]; then ok "cache-id changes with the compiler version"; else bad "cache-id ignored the compiler version"; fi
 git checkout -q -- Package.resolved
@@ -607,7 +607,7 @@ git checkout -q -- Package.resolved
 # hashing the compiler version alone.
 mv Package.resolved "$WORK/resolved.keep"
 out="$(cache_id)"; rc=$?
-if [ "$rc" -ne 0 ] && ! printf '%s' "$out" | grep -q '^id=' && printf '%s' "$out" | grep -q 'Package.resolved is missing'; then
+if [ "$rc" -ne 0 ] && ! grep -q '^id=' <<< "$out" && grep -q 'Package.resolved is missing' <<< "$out"; then
     ok "Finding (M3.1): cache-id fails when Package.resolved is missing"
 else bad "cache-id with no Package.resolved: exit $rc" "$out"; fi
 mv "$WORK/resolved.keep" Package.resolved
@@ -650,19 +650,19 @@ if [ "$RC" -eq 0 ] && [ "$(grep -c 'SlowTests/' "$STUB_TRACE")" = 1 ] && ! grep 
 else bad "ci.sh unit line wrong" "$(cat "$STUB_TRACE")"; fi
 for n in 3 5 0; do
     STUB_CI_N=$n ci_main "$BASE"
-    if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -qF "ci: ran $n unit tests, expected 4" && ! grep -qx 'test-guard' "$STUB_TRACE"; then
+    if [ "$RC" -ne 0 ] && grep -qF "ci: ran $n unit tests, expected 4" <<< "$OUT" && ! grep -qx 'test-guard' "$STUB_TRACE"; then
         ok "ci.sh fails when it ran $n unit tests but 4 are listed outside SlowTests"
     else bad "ci.sh count check with $n: exit $RC" "$OUT"; fi
 done
 STUB_LIST_EMPTY=1 ci_main "$BASE"
-if [ "$RC" -ne 0 ] && ! grep -qx 'test-guard' "$STUB_TRACE" && printf '%s' "$OUT" | grep -qF "ci: no unit tests listed"; then ok "ci.sh fails on an empty test listing"
+if [ "$RC" -ne 0 ] && ! grep -qx 'test-guard' "$STUB_TRACE" && grep -qF "ci: no unit tests listed" <<< "$OUT"; then ok "ci.sh fails on an empty test listing"
 else bad "ci.sh on an empty listing: exit $RC" "$OUT"; fi
 STUB_LIST_EMPTY=1 STUB_CI_N=0 ci_main "$BASE"
-if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -qF "ci: no unit tests listed"; then ok "ci.sh fails on an empty listing even when 0 tests ran"
+if [ "$RC" -ne 0 ] && grep -qF "ci: no unit tests listed" <<< "$OUT"; then ok "ci.sh fails on an empty listing even when 0 tests ran"
 else bad "ci.sh passed on an empty listing with 0 run: exit $RC" "$OUT"; fi
 STUB_LIST="MeetingCaptureCoreTests.EchoRemoverSlowTests/testAlpha
 MeetingCaptureCoreTests.WavTests/testGamma" STUB_CI_N=1 ci_main "$BASE"
-if [ "$RC" -eq 0 ] && ! printf '%s' "$OUT" | grep -q 'ci: ran'; then ok "ci.sh counts a run that prints 'Executed 1 test,' (singular)"
+if [ "$RC" -eq 0 ] && ! grep -q 'ci: ran' <<< "$OUT"; then ok "ci.sh counts a run that prints 'Executed 1 test,' (singular)"
 else bad "ci.sh missed the singular 'Executed 1 test' line: exit $RC" "$OUT"; fi
 STUB_LIST="MeetingCaptureCoreTests.EchoRemoverSlowTests/testAlpha
 MeetingCaptureCoreTests.WavTests/testGamma" STUB_CI_N=1 ci_main "$BASE"
@@ -671,7 +671,7 @@ STUB_LIST="MeetingCaptureCoreTests.EchoRemoverSlowTests/testAlpha
 MeetingCaptureCoreTests.WavTests/testGamma" STUB_CI_N=2 ci_main "$BASE"
 if [ "$RC" -ne 0 ]; then ok "ci.sh fails when a slow test seems to have run (2 run, 1 expected)"; else bad "ci.sh accepted a slow test running" "$OUT"; fi
 ci_main ""
-if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q "BASE_SHA isn't set"; then
+if [ "$RC" -ne 0 ] && grep -q "BASE_SHA isn't set" <<< "$OUT"; then
     ok "Finding (M3.1): ci.sh main without BASE_SHA fails"
 else bad "ci.sh main without BASE_SHA: exit $RC" "trace: $(cat "$STUB_TRACE")
 $OUT"; fi

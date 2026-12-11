@@ -35,7 +35,7 @@ refuses() {
     local out
     if out="$(scripts/identity.sh "$BASE..HEAD" 2>&1)"; then
         fail=$((fail+1)); printf '  FAIL  %s: passed\n' "$1"
-    elif printf '%s' "$out" | grep -qF "$2"; then
+    elif grep -qF "$2" <<< "$out"; then
         pass=$((pass+1)); printf '  ok    %s\n' "$1"
     else
         fail=$((fail+1)); printf '  FAIL  %s: refused, but not for the reason\n%s\n' "$1" "$out"

@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **MeetingCapture** — a local-first macOS meeting helper with a terminal shell (`meetingcapture`) and a SwiftUI desktop app (`MeetingCapture.app`). It records a call and the user's mic on two tracks, removes speaker echo after the call, transcribes locally with WhisperKit, labels speakers, and writes a report (one self-contained HTML page plus `.md` and `.report.json`). Reports run through the user's own `claude`/`codex` subscription CLIs by default; API configurations are optional. Audio and transcription never leave the machine; only redacted transcript text (plus opted-in notes and a group's earlier reports) goes to the model.
 
-State after the refactor (M1–M6): capture, echo removal, transcription, speaker labels, scenario reports, the desktop app, the notebook (rename, notes, edits, delete to the Trash) and groups (shared report context with the "From an earlier report" mark) all work. User docs: `README.md`, `docs/llm-usage.md`, `SECURITY.md`, `docs/parity.md`. Specs for each milestone: `docs/specs/`.
+State after the refactor (M1–M6): capture, echo removal, transcription, speaker labels, scenario reports, the desktop app, the notebook (rename, notes, edits, delete to the Trash) and groups (shared report context with the "From an earlier report" mark) all work. Since then: the Terminal Native UI, menu bar extra and logo (M7), echo removal measured on the AEC-Challenge data with a neural mask (M8), the "Transcribe this meeting?" prompt (M9), a run log, two-language transcription, the repeat guard and transcript history (M10), and echo fits on several cores with no background slowdown (M12). User docs: `README.md`, `docs/llm-usage.md`, `SECURITY.md`, `docs/parity.md`. Specs for each milestone: `docs/specs/`.
 
 ## Build & run
 
@@ -40,7 +40,7 @@ Sources/MeetingCaptureCLI/main.swift   calls MeetingCaptureApp.main; everything 
 MeetingCaptureCore/
 App.swift            flag parsing · --help · test-only flags behind MEETINGCAPTURE_E2E=1 · shell bootstrap · flag-mode pipeline · setbuf
 AppHome.swift        the folder holding .config/MeetingCapture; MEETINGCAPTURE_HOME replaces it only with MEETINGCAPTURE_E2E=1
-DesktopAPI.swift     facade the app and shell share: AppSettings, Recorder, MeetingProcessor (stage events), Library/LibraryEntry, ModelStore, SummaryService, LaunchEnvironment (PATH for Finder launches), ReportNavigation
+DesktopAPI.swift     facade the app and shell share: AppSettings, Recorder, MeetingProcessor (stage events), Library/LibraryEntry, ModelStore, SummaryService, LaunchEnvironment (PATH for Finder launches), ReportNavigation, ProcessingActivity (the app's hold for a job, D-120)
 Shell.swift          interactive menus: main (1 record … 6 library, 7 groups), settings, API configurations · orchestrates the pipeline
 Menu.swift           termios cbreak list picker: Menu.pick (one-shot) + Menu.run (stays open, redraws in place)
 MeetingApps.swift    catalog of conferencing apps for SCStream audio auto-detection (Zoom, Teams, Webex, VSee, Chrome, Safari)
@@ -56,7 +56,7 @@ CMSampleBuffer+PCM.swift  CMSampleBuffer → AVAudioPCMBuffer (handles non-inter
 RecordingStopper.swift  lets exactly one stop through; arm() holds early stops until capture is live
 RecordingDiscard.swift  Abort: an unwanted recording's own parts and sidecar to the Trash, never by name matching beyond its base, sidecar last
 RecordingFiles.swift  how a recording's parts relate (meeting.wav, meeting_part2.wav, …; WAV or M4A)
-EchoRemover.swift    after-the-call echo removal: lag and clock drift → sliding least squares → EchoSuppressor · EchoEvidence, the delay-and-level check on each mic line
+EchoRemover.swift    after-the-call echo removal: lag and clock drift → sliding least squares, fitted on up to 8 cores (D-119) → EchoSuppressor · EchoEvidence, the delay-and-level check on each mic line
 EchoSuppressor.swift  residual echo: classical per-bin gain × a full-band GRU mask (Accelerate, weights in the generated EchoSuppressorWeights.swift) + comfort noise · LinearStageFile, the int16 temp file between passes (D-106, D-107)
 Transcribe.swift     WhisperKit wrapper · language heard in up to three loud 30 s windows · repeat guard · two languages: asks which per phrase, decodes a clear run once and an unclear one in both · timestamped segments
 SpeechLanguage.swift which language each track is transcribed in, when detection is unsure · SpeechPin, the one or two the user chose
@@ -139,6 +139,9 @@ These are load-bearing and not obvious from reading a single file:
 - **The mic is recorded raw, and the raw audio is the permanent record (D-65).** Echo comes off after the call in `EchoRemover`. `<base>.m4a` is always the raw recording; `<base>_clean.m4a` is an extra for listening: the same two channels with only the mic's echo removed (ch1 cleaned mic, ch2 system untouched, in sync; D-76), listed in the sidecar so retention removes both. A failed clean falls back to raw and loses nothing. Never prove or archive audio from the cleaned file alone.
 - **The two clocks differ by about 8 ppm, so the lag moves during a call (D-66).** On `main-3` it climbs from 144 to 148 ms. A fixed or slowly adapting filter can't follow that: batch least squares got 8.7 dB without correcting the drift, 18.6 dB with it. `EchoRemover` measures the lag across the file, warps the reference, and fits again every 2 s.
 - **A fit needs far more reference than taps.** Under 2 s of far side in the window, it reproduces the user's voice and subtracts it, so that window reuses the last good filter. The shift has to be the lag at the warp's pivot, not the median, or a fast mic clock puts the echo out of reach. One shift can't follow a lag step mid-part: that's only noted.
+- **Echo fits run in parallel, and the output must not depend on how many (D-119).** `fitBatch` reads windows in order (`MonoReader` and `WarpedReference` keep state and aren't shared), solves them with `concurrentPerform`, and the filters are applied in window order. A change that lets one fit see another's result, or reads a file from a worker, breaks the byte-identical test.
+- **A loop that reads through `FileHandle` or `Data` off the main thread needs its own `autoreleasepool` (D-121).** Nothing drains one there, so `EchoSuppressor`'s passes once held 1.6 GB for a 30-minute part.
+- **App jobs hold a user-initiated activity (D-120).** Without it a hidden app was napped to half speed (106 s against 52 s on the same echo work). Any new kind of job goes through `AppModel.startJob`, which holds it.
 - **Echo maths needs doubles.** Float32 in the Toeplitz solve loses about 10 dB. The lag search also has a false peak at exactly 0 in some windows, so it ignores under 2 ms and takes a median.
 - **The neural mask must see the features it was trained on (D-107).** The lab trains on int16 WAV dumps of the linear stage, so `LinearStageFile` rounds to int16. Feeding float put far-silent frames under the floor the network learned, and the app took 20 dB off the user's voice while Python predicted nothing wrong. Score a new network through the built binary (`scripts/aec-bench`), never only in Python.
 - **No echo peak means leave the mic alone.** With headphones `clean` returns nil, and the raw mic is transcribed. An echo that leads the reference is left alone too.
@@ -201,7 +204,7 @@ The Settings menu is grouped with dimmed `MenuItem.separator(...)` header rows (
 | **Close every milestone with a report and rules on disk, then start the next one, in a new session, without waiting.** Steps below. | User's rule; only what's in files survives a session. |
 
 ### Closing a milestone, then starting the next
-Order: M1 → M2 → M2.1 → M3 → M3.1 → M3.2 → M4 → M5 → M5.1 → M5.2 → M6.
+Order: M1 → M2 → M2.1 → M3 → M3.1 → M3.2 → M4 → M5 → M5.1 → M5.2 → M6 → M7 → M8 → M9 → M10 → M12.
 
 1. **Save, on the milestone branch, once the verifier (and deep review, where required) has passed:**
    - `dev/evidence/<date>-m<n>-report.md`: what landed, each Done-when with its evidence, every verifier and review finding with the test it became, surprises, what's still unsure, and what the next milestone needs to know.

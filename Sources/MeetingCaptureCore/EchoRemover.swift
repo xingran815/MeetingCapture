@@ -16,8 +16,9 @@ import Foundation
 //   3. Residual: `EchoSuppressor`, a classical per-bin gain blended with a small neural
 //      mask, plus comfort noise at the room's level (issue 31).
 //
-// Nothing here looks at words. Audio in memory is bounded by one window; the line-check
-// levels grow with length, at about 262 MB at peak for 30 minutes.
+// Nothing here looks at words. Audio in memory is bounded by one window per fit worker; the
+// line-check levels grow with length. A 30-minute part peaked at 260 MB with one worker and
+// 410 MB with eight (M12).
 // The raw track is never touched, so a failure here can't lose the recording.
 enum EchoRemover {
 
@@ -48,6 +49,11 @@ enum EchoRemover {
     /// and subtract it. So a window with less reuses the last good filter, which holds
     /// while the room stays the same. From the M3.2 deep review.
     static let minimumActiveSeconds = 2.0
+    /// How many windows are fitted at the same time; the cleaned file is the same for any
+    /// count. On an M4 (4 + 6 cores) a 30-minute part took 152 s on one, 63 s on 4, 54 s on 8
+    /// and 51 s on 10, and each worker adds about 17 MB at peak. Eight is where the gain
+    /// flattens, so more cores aren't taken for 6% (M12, D-119).
+    static let fitWorkers = max(1, min(ProcessInfo.processInfo.activeProcessorCount, 8))
 
     struct Result {
         let cleaned: URL
@@ -64,9 +70,10 @@ enum EchoRemover {
     /// side never talks enough to fit a filter, where the output would just be the raw mic.
     /// `linearStage`, for the echo lab only, also gets the linear stage's output and its echo
     /// estimate, before residual suppression, as two mono files.
-    static func clean(mic: URL, system: URL, to output: URL, linearStage: (error: URL, estimate: URL)? = nil) throws
-        -> Result?
-    {
+    static func clean(
+        mic: URL, system: URL, to output: URL, linearStage: (error: URL, estimate: URL)? = nil,
+        fitWorkers: Int = EchoRemover.fitWorkers
+    ) throws -> Result? {
         let micReader = try MonoReader(mic)
         let systemReader = try MonoReader(system)
         let frames = min(micReader.length, systemReader.length)
@@ -94,7 +101,8 @@ enum EchoRemover {
         var evidence = EvidenceBuilder()
         let errorDump = try linearStage.map { try MonoWriter($0.error) }
         let estimateDump = try linearStage.map { try MonoWriter($0.estimate) }
-        try fitAndSubtract(mic: micReader, reference: reference, frames: frames, seed: seed) { micChunk, estimate in
+        try fitAndSubtract(mic: micReader, reference: reference, frames: frames, seed: seed, workers: fitWorkers) {
+            micChunk, estimate in
             var left = [Double](repeating: 0, count: micChunk.count)
             vDSP_vsubD(estimate, 1, micChunk, 1, &left, 1, vDSP_Length(micChunk.count))
             evidence.add(mic: micChunk, estimate: estimate)
@@ -279,7 +287,7 @@ enum EchoRemover {
     }
 
     private static func fitAndSubtract(
-        mic: MonoReader, reference: WarpedReference, frames: Int, seed: [Double],
+        mic: MonoReader, reference: WarpedReference, frames: Int, seed: [Double], workers: Int,
         emit: (_ mic: [Double], _ estimate: [Double]) throws -> Void
     ) throws {
         let window = Int(fitWindowSeconds * Double(sampleRate))
@@ -292,17 +300,19 @@ enum EchoRemover {
         var estimate = [Double](repeating: 0, count: 2 * hop)
         var weight = [Double](repeating: 0, count: 2 * hop)
 
+        // The fits are most of the work (M12: about 69%), so a batch of them runs at once;
+        // the filters are then used in the windows' order, as before.
+        var fits: [[Double]?] = []
+        var nextFit = 0
         var centre = 0
         while centre < frames {
-            let a = max(centre - window / 2, 0)
-            let b = min(centre + window / 2, frames)
-            let x = try reference.read(from: a, count: b - a)
-            if activeSamples(x) >= Int(minimumActiveSeconds * Double(sampleRate)) {
-                let y = try mic.read(from: a, count: b - a)
-                if let taps = solveAroundVoice(x: x, y: y, taps: taps, fft: fft) {
-                    filter = fft.forward(taps)
-                }
+            if nextFit == fits.count {
+                fits = try fitBatch(
+                    mic: mic, reference: reference, frames: frames, from: centre, count: max(workers, 1), fft: fft)
+                nextFit = 0
             }
+            if let solved = fits[nextFit] { filter = fft.forward(solved) }
+            nextFit += 1
             let base = centre - hop
             let start = max(base, 0)
             let end = min(centre + hop, frames)
@@ -337,6 +347,44 @@ enum EchoRemover {
         }
     }
 
+    /// The fits for the windows from `centre` on, in order, until `count` of them have enough
+    /// far side to fit; nil where a window has too little or no fit, so the caller keeps the
+    /// filter it has. A fit reads only its own window, so solving them at once gives the same
+    /// filters as one after another, and the cleaned file is the same byte for byte.
+    static func fitBatch(
+        mic: MonoReader, reference: WarpedReference, frames: Int, from centre: Int, count: Int, fft: RealFFT
+    ) throws -> [[Double]?] {
+        let window = Int(fitWindowSeconds * Double(sampleRate))
+        let hop = Int(fitHopSeconds * Double(sampleRate))
+        // Read here, one window after another: the readers keep a position and a buffer, so
+        // they can't be shared between threads.
+        var windows: [(x: [Double], y: [Double])?] = []
+        var toFit = 0
+        var at = centre
+        while at < frames, toFit < count {
+            let a = max(at - window / 2, 0)
+            let b = min(at + window / 2, frames)
+            let x = try reference.read(from: a, count: b - a)
+            if activeSamples(x) >= Int(minimumActiveSeconds * Double(sampleRate)) {
+                windows.append((x, try mic.read(from: a, count: b - a)))
+                toFit += 1
+            } else {
+                windows.append(nil)
+            }
+            at += hop
+        }
+        var fits = [[Double]?](repeating: nil, count: windows.count)
+        fits.withUnsafeMutableBufferPointer { results in
+            // Each index is written by one thread only. `fft` is shared: vDSP's FFT setups are
+            // read-only once made, and vDSP.h says several executions may run on one at once.
+            DispatchQueue.concurrentPerform(iterations: windows.count) { i in
+                guard let pair = windows[i] else { return }
+                results[i] = solveAroundVoice(x: pair.x, y: pair.y, taps: filterTaps, fft: fft)
+            }
+        }
+        return fits
+    }
+
     private static func normalised(_ values: [Double], _ weight: [Double], offset: Int, count: Int) -> [Double] {
         // The crossfade's weight reaches almost zero at the very end, where the estimate
         // has shrunk by the same factor, so only an exact zero needs guarding.
@@ -359,13 +407,18 @@ enum EchoRemover {
         return filter
     }
 
+    /// Made once and shared by every fit worker: vDSP documents running one setup on several
+    /// threads at once, not making and freeing setups on several (M12 deep review).
+    private static let voiceFFT = RealFFT(atLeast: 1024)
+    private static let voiceWindow = hann(1024).map { $0.squareRoot() }
+
     /// What's left after the echo estimate, with a per-bin gain of
     /// max(1 - k·|echo|²/|left|², 0): mostly the user's voice, little echo.
     static func voiceEstimate(left: [Double], echo: [Double]) -> [Double] {
-        let size = 1024
+        let size = voiceFFT.size
         let hop = size / 2
-        let fft = RealFFT(atLeast: size)
-        let window = hann(size).map { $0.squareRoot() }
+        let fft = voiceFFT
+        let window = voiceWindow
         var out = [Double](repeating: 0, count: left.count + size)
         var e = [Double](repeating: 0, count: size)
         var d = [Double](repeating: 0, count: size)

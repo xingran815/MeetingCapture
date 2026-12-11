@@ -1,5 +1,14 @@
 # Now
-Updated: 2026-12-11 · **M10 (transcripts: log, languages, repeat guard, history, two languages) is merged into `main` before its 👤 check, at the user's word (D-118).** Spec: `docs/specs/09-transcription.md`. Decisions D-110 to D-118. Report: `dev/evidence/2026-11-24-m10-report.md`. Issue 37 is closed.
+Updated: 2026-12-11 · **M12 (faster echo removal, issue 38) is built and in PR 40, waiting on its 👤 check before the merge.** Spec: `docs/specs/12-faster-processing.md`. Decisions D-119 to D-122.
+
+**What M12 did:** echo fits run on up to 8 cores, byte-identical (a 30-minute part 163 s → 52 s); the suppressor's read buffers are drained (peak 1.65 GB → 0.4 GB); each app job holds a user-initiated activity (a hidden AppKit probe: 106 s without, 58 s with, 52 s shown). Decode-once dropped (D-122). `check.sh --full` passed on `99aee82`; verifier no failures; deep review approve.
+
+**Next step: the user's 👤 check, then merge.** Install the build (`scripts/build-app.sh --install`, the user's call: it re-signs the app), start Transcribe Again on a recording with echo, hide the app, and compare `echo_seconds` in the run log with a run in front. About the same: tick the spec's 👤 line, merge locally (`git switch main && git merge --ff-only m12-faster-echo && git push origin main`) once `gh pr checks 40` is green on the exact commit, comment on and close issue 38, write `dev/evidence/<date>-m12-report.md`, set PLAN's M12 row to done. Slower: fix on the same branch.
+
+**M12 follow-ups (from diff reduction and deep review, none blocking):** pipeline the fit batches so the apply loop overlaps the next batch's fits, or one reader per worker; reuse `x`'s spectrum across refits; hold the activity around model downloads too; eight workers during a new recording is unmeasured (deep review low 3); a cancellation check in the fits must rethrow `CancellationError` past the "echo removal failed" fallback (low 6).
+
+## Before M12
+M10 status, 2026-12-11 · **M10 (transcripts: log, languages, repeat guard, history, two languages) is merged into `main` before its 👤 check, at the user's word (D-118).** Spec: `docs/specs/09-transcription.md`. Decisions D-110 to D-118. Report: `dev/evidence/2026-11-24-m10-report.md`. Issue 37 is closed.
 
 **What issue 37 found:** every M10 feature was measured on and off on held-out speech (15 two-language sets, four AMI English meetings) and each gained more than its run-to-run variation, so none was removed (D-117, table in spec 09). The slowness the user saw is echo removal and the model, not M10.
 
