@@ -79,6 +79,61 @@ final class EchoFitWorkersSlowTests: EchoFitWorkersTestCase {
         try assertWorkersMatch(mic: mic, system: far, workers: [2, 3, 8, 20], "silent-far gap")
     }
 
+    /// M12 deep review, low 1: the worker tests above compare the parallel code with itself, since
+    /// one worker also goes through `fitBatch`. This one compares every batch size with a plain
+    /// loop that applies the window and activity rule itself and calls `solveAroundVoice`
+    /// directly, so a shift that moved every window's fit the same way would fail here.
+    func testFitBatchMatchesOneWindowAtATimeForEveryBatchSize_M12DeepReviewLow1() throws {
+        let (mic, far) = Self.gapScene(seconds: 24, farOff: 6...16, voice: 8...14)
+        let micURL = url("batch-mic.wav")
+        let systemURL = url("batch-system.wav")
+        try EchoLab.writeMono(mic, to: micURL)
+        try EchoLab.writeMono(far, to: systemURL)
+        let micReader = try MonoReader(micURL)
+        let systemReader = try MonoReader(systemURL)
+        let frames = min(micReader.length, systemReader.length)
+        let reference = try WarpedReference(reader: systemReader, ppm: 0, shift: 0)
+
+        let rate = EchoRemover.sampleRate
+        let window = Int(EchoRemover.fitWindowSeconds * Double(rate))
+        let hop = Int(EchoRemover.fitHopSeconds * Double(rate))
+        let taps = EchoRemover.filterTaps
+        let fft = RealFFT(atLeast: max(window + taps, 2 * hop + 2 * taps))
+
+        var expected: [[Double]?] = []
+        for centre in stride(from: 0, to: frames, by: hop) {
+            let a = max(centre - window / 2, 0)
+            let b = min(centre + window / 2, frames)
+            let x = try reference.read(from: a, count: b - a)
+            if EchoRemover.activeSamples(x) >= Int(EchoRemover.minimumActiveSeconds * Double(rate)) {
+                let y = try micReader.read(from: a, count: b - a)
+                expected.append(EchoRemover.solveAroundVoice(x: x, y: y, taps: taps, fft: fft))
+            } else {
+                expected.append(nil)
+            }
+        }
+        XCTAssertEqual(expected.count, (frames + hop - 1) / hop)
+        XCTAssertTrue(expected.contains { $0 == nil }, "the scene should have windows with no fit")
+        XCTAssertTrue(expected.contains { $0 != nil }, "the scene should have windows with a fit")
+
+        for size in [1, 2, 3, 8, 20] {
+            var got: [[Double]?] = []
+            var centre = 0
+            while centre < frames {
+                let batch = try EchoRemover.fitBatch(
+                    mic: micReader, reference: reference, frames: frames, from: centre, count: size, fft: fft)
+                XCTAssertFalse(batch.isEmpty, "batch size \(size) made no progress at \(centre)")
+                if batch.isEmpty { break }
+                got.append(contentsOf: batch)
+                centre += batch.count * hop
+            }
+            XCTAssertEqual(got.count, expected.count, "batch size \(size): window count")
+            for (i, pair) in zip(got, expected).enumerated() {
+                XCTAssertEqual(pair.0, pair.1, "batch size \(size): window \(i) differs from the plain loop")
+            }
+        }
+    }
+
     /// Far side everywhere except `farOff`, the user's voice in `voice`, echo and a little noise.
     static func gapScene(seconds: Double, farOff: ClosedRange<Double>, voice: ClosedRange<Double>)
         -> (mic: [Double], far: [Double])
