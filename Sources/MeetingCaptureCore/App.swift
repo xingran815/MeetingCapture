@@ -445,9 +445,12 @@ public enum MeetingCaptureApp {
                     estimate: URL(fileURLWithPath: dir).appendingPathComponent("\(base)_linear_estimate.wav")
                 )
             }
+            // And it can set the fit worker count, to time it (M12); the output doesn't change.
+            let workers = ProcessInfo.processInfo.environment["MEETINGCAPTURE_AEC_FIT_WORKERS"].flatMap(Int.init)
             guard
                 let result = try EchoRemover.clean(
-                    mic: mic, system: system, to: URL(fileURLWithPath: out), linearStage: linear)
+                    mic: mic, system: system, to: URL(fileURLWithPath: out), linearStage: linear,
+                    fitWorkers: workers ?? EchoRemover.fitWorkers)
             else {
                 print("No echo found, so nothing was written.")
                 return 0
