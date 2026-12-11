@@ -110,7 +110,7 @@ isolation_check
 audio() { python3 -I "$ROOT/scripts/e2e-audio.py" "$@"; }
 
 SAY_VOICES="$(say -v '?')"
-have_voice() { printf '%s\n' "$SAY_VOICES" | grep -q "^$1 "; }
+have_voice() { grep -q "^$1 " <<< "$SAY_VOICES"; }
 
 speak() {  # name, text, [voice]: a mono 48 kHz WAV in $FIX, made once
     local name="$1" text="$2" voice="${3:-}"
@@ -244,7 +244,7 @@ expect_archived() {  # base, original seconds
 
 expect_transcribed_in_sidecar() {  # base, yes|no
     local sidecar="$1.mcmeta.json"
-    plutil -extract state raw -o - "$sidecar" 2> /dev/null | grep -qx processed || fail "$sidecar isn't processed"
+    grep -qx processed <<< "$(plutil -extract state raw -o - "$sidecar" 2> /dev/null)" || fail "$sidecar isn't processed"
     if plutil -extract transcribedAt raw -o - "$sidecar" > /dev/null 2>&1; then
         [ "$2" = yes ] || fail "$sidecar says the recording was transcribed, but it had no speech"
     else
@@ -371,7 +371,7 @@ case_noise_before_speech_unpinned() {
     expect_line "$d/call.txt" "Speaker 1" friday 5 12
     # The 35 s of noise ahead of the speech may be flagged and transcribed (D-56). Only the
     # speech must be right, and the language must not drift (checked below).
-    if grep '^   language:' "$d/call.run.log" | grep -qv 'language: en$'; then
+    if grep '^   language:' "$d/call.run.log" | grep -v 'language: en$' > /dev/null; then
         echo "    FAIL: a track was detected as another language than English:"
         grep '^   language:' "$d/call.run.log"
         exit 1
@@ -592,7 +592,7 @@ case_existing_m4a_kept() {
     # The transcript still comes out, and the sidecar lists the WAV that stayed.
     expect_line "$d/call.txt" You fox 0 5
     expect_line "$d/call.txt" "Speaker 1" friday 5 12
-    plutil -extract audioFiles json -o - "$d/call.mcmeta.json" | grep -q 'call.wav' || fail "the sidecar doesn't list the WAV that stayed"
+    grep -q 'call.wav' <<< "$(plutil -extract audioFiles json -o - "$d/call.mcmeta.json")" || fail "the sidecar doesn't list the WAV that stayed"
     [ -z "$(find "$d" -mindepth 1 -maxdepth 1 -name '.*')" ] || fail "temporary files were left behind"
 }
 

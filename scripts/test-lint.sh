@@ -50,7 +50,7 @@ refuses() {
     printf '%s\n' "$4" > "$3"
     if out="$(scripts/lint.sh 2>&1)"; then
         fail=$((fail+1)); printf '  FAIL  %s: lint passed\n' "$1"
-    elif printf '%s' "$out" | grep -qF "$2"; then
+    elif grep -qF "$2" <<< "$out"; then
         pass=$((pass+1)); printf '  ok    %s\n' "$1"
     else
         fail=$((fail+1)); printf '  FAIL  %s: refused for another reason\n%s\n' "$1" "$out"
@@ -94,7 +94,7 @@ staged_refuses() {
     local out
     if out="$(scripts/lint.sh --staged 2>&1)"; then
         fail=$((fail+1)); printf '  FAIL  %s: lint passed\n' "$1"
-    elif printf '%s' "$out" | grep -qF "$2"; then
+    elif grep -qF "$2" <<< "$out"; then
         pass=$((pass+1)); printf '  ok    %s\n' "$1"
     else
         fail=$((fail+1)); printf '  FAIL  %s: refused for another reason\n%s\n' "$1" "$out"
@@ -193,7 +193,7 @@ reset_tree
 cp .github/workflows/ci.yml .github/workflows/x.yaml
 if out="$(scripts/lint.sh 2>&1)"; then
     fail=$((fail+1)); printf '  FAIL  Finding (M3.1): plain lint.sh passed with a .yaml workflow\n'
-elif printf '%s' "$out" | grep -qF "name it .yml"; then
+elif grep -qF "name it .yml" <<< "$out"; then
     pass=$((pass+1)); printf '  ok    Finding (M3.1): plain lint.sh refuses a .yaml workflow\n'
 else
     fail=$((fail+1)); printf '  FAIL  Finding (M3.1): .yaml refused for another reason\n%s\n' "$out"
@@ -221,7 +221,7 @@ for tool in git swift grep sed cat dirname basename mktemp rm perl env bash; do
 done
 if out="$(PATH="$WORK/bin" scripts/lint.sh 2>&1)"; then
     fail=$((fail+1)); printf '  FAIL  missing tools: lint passed\n'
-elif printf '%s' "$out" | grep -qF "shellcheck isn't installed"; then
+elif grep -qF "shellcheck isn't installed" <<< "$out"; then
     pass=$((pass+1)); printf '  ok    missing tool is a failure\n'
 else
     fail=$((fail+1)); printf '  FAIL  missing tools: refused for another reason\n%s\n' "$out"
@@ -231,7 +231,7 @@ printf 'let probe = 14\n' > Sources/MeetingCaptureCore/Probe.swift
 git add Sources/MeetingCaptureCore/Probe.swift
 if out="$(PATH="$WORK/bin" scripts/lint.sh --staged 2>&1)"; then
     fail=$((fail+1)); printf '  FAIL  missing tools, staged: lint passed\n'
-elif printf '%s' "$out" | grep -qF "shellcheck isn't installed"; then
+elif grep -qF "shellcheck isn't installed" <<< "$out"; then
     pass=$((pass+1)); printf '  ok    missing tool is a failure in staged mode too\n'
 else
     fail=$((fail+1)); printf '  FAIL  missing tools, staged: refused for another reason\n%s\n' "$out"
@@ -249,7 +249,7 @@ head_before="$(git rev-parse HEAD)"
 printf 'let  probe=1\n' > Sources/MeetingCaptureCore/Probe.swift
 git add Sources/MeetingCaptureCore/Probe.swift
 out="$(git -c core.hooksPath=.githooks commit -qm "test: bad format" 2>&1)"; rc=$?
-if [ "$rc" -ne 0 ] && [ "$(git rev-parse HEAD)" = "$head_before" ] && printf '%s' "$out" | grep -qF "lint: FAILED, swift format"; then
+if [ "$rc" -ne 0 ] && [ "$(git rev-parse HEAD)" = "$head_before" ] && grep -qF "lint: FAILED, swift format" <<< "$out"; then
     pass=$((pass+1)); printf '  ok    Finding (M3.1): git commit with the real hook refuses bad Swift\n'
 else
     fail=$((fail+1)); printf '  FAIL  Finding (M3.1): git commit with bad Swift: exit %s\n%s\n' "$rc" "$out"
