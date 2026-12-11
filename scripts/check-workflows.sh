@@ -20,7 +20,8 @@ check_file() {
     grep -qE '^permissions:' "$file" || echo "$file: no top-level permissions"
     grep -qE '^[[:space:]]+contents: read' "$file" || echo "$file: contents isn't read-only"
     grep -qE '^[[:space:]]+[a-z-]+: write|write-all' "$file" && echo "$file: write permission"
-    grep -E 'runs-on:' "$file" | grep -qvE 'runs-on:[[:space:]]+macos-26[[:space:]]*(#.*)?$' && echo "$file: runner isn't macos-26"
+    grep -qvE 'runs-on:[[:space:]]+macos-26[[:space:]]*(#.*)?$' < <(grep -E 'runs-on:' "$file") \
+        && echo "$file: runner isn't macos-26"
     local jobs limits
     jobs="$(grep -cE '^[[:space:]]+runs-on:' "$file")"
     limits="$(grep -cE '^[[:space:]]+timeout-minutes:' "$file")"
@@ -39,8 +40,8 @@ check_file() {
         text="$(sed -E 's/(^|[[:space:]])#.*$//' "$file")"
         if [ "$(basename "$file")" != "ci.yml" ]; then
             echo "$file: restores a cache outside ci.yml"
-        elif ! printf '%s\n' "$text" | grep -qw pull_request \
-            || printf '%s\n' "$text" | grep -qwE 'push|release|schedule|workflow_dispatch|workflow_call|repository_dispatch'; then
+        elif ! grep -qw pull_request <<<"$text" \
+            || grep -qwE 'push|release|schedule|workflow_dispatch|workflow_call|repository_dispatch' <<<"$text"; then
             echo "$file: restores a cache on something other than a PR"
         fi
     fi
