@@ -51,7 +51,7 @@ So a hidden app is napped to about half speed, and the hold brings it back to wi
 
 ## Done when
 - [x] Cleaning a 30-minute two-track part with echo is at least 2× faster than before on the same machine, timed with the built release binary. **163 s → 52 s (3.1×).**
-- [ ] One worker and several workers give byte-identical cleaned audio. A test proves it on a short invented fixture.
+- [x] One worker and several workers give byte-identical cleaned audio. A test proves it on a short invented fixture. **`EchoFitWorkersTests` (fast) and `EchoFitWorkersSlowTests`: 0, 1, 2, 3, 8, 20 and the default, with and without a silent far side.**
 - [x] Peak memory during echo removal is measured for 1, 4 and 8 workers and the cap is chosen from it. **Table above; cap 8 (D-119).**
 - [ ] 👤 A job started in the app and left in the background takes about as long as the same job in the foreground. Seen by hand; the hold is released when the job ends, fails or is cancelled (test).
 - [x] The echo figures on `scripts/aec-bench` don't change. **22 of 22 outputs byte-identical.**

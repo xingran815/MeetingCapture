@@ -446,7 +446,9 @@ public enum MeetingCaptureApp {
                 )
             }
             // And it can set the fit worker count, to time it (M12); the output doesn't change.
+            // Held to 1...64, since each worker's window is in memory at once (M12 deep review).
             let workers = ProcessInfo.processInfo.environment["MEETINGCAPTURE_AEC_FIT_WORKERS"].flatMap(Int.init)
+                .map { min(max($0, 1), 64) }
             guard
                 let result = try EchoRemover.clean(
                     mic: mic, system: system, to: URL(fileURLWithPath: out), linearStage: linear,

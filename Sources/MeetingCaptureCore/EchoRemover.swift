@@ -50,7 +50,7 @@ enum EchoRemover {
     /// while the room stays the same. From the M3.2 deep review.
     static let minimumActiveSeconds = 2.0
     /// How many windows are fitted at the same time; the cleaned file is the same for any
-    /// count. On an M4 (4 + 6 cores) a 30-minute part took 153 s on one, 63 s on 4, 54 s on 8
+    /// count. On an M4 (4 + 6 cores) a 30-minute part took 152 s on one, 63 s on 4, 54 s on 8
     /// and 51 s on 10, and each worker adds about 17 MB at peak. Eight is where the gain
     /// flattens, so more cores aren't taken for 6% (M12, D-119).
     static let fitWorkers = max(1, min(ProcessInfo.processInfo.activeProcessorCount, 8))
@@ -351,7 +351,7 @@ enum EchoRemover {
     /// far side to fit; nil where a window has too little or no fit, so the caller keeps the
     /// filter it has. A fit reads only its own window, so solving them at once gives the same
     /// filters as one after another, and the cleaned file is the same byte for byte.
-    private static func fitBatch(
+    static func fitBatch(
         mic: MonoReader, reference: WarpedReference, frames: Int, from centre: Int, count: Int, fft: RealFFT
     ) throws -> [[Double]?] {
         let window = Int(fitWindowSeconds * Double(sampleRate))
@@ -407,13 +407,18 @@ enum EchoRemover {
         return filter
     }
 
+    /// Made once and shared by every fit worker: vDSP documents running one setup on several
+    /// threads at once, not making and freeing setups on several (M12 deep review).
+    private static let voiceFFT = RealFFT(atLeast: 1024)
+    private static let voiceWindow = hann(1024).map { $0.squareRoot() }
+
     /// What's left after the echo estimate, with a per-bin gain of
     /// max(1 - k·|echo|²/|left|², 0): mostly the user's voice, little echo.
     static func voiceEstimate(left: [Double], echo: [Double]) -> [Double] {
-        let size = 1024
+        let size = voiceFFT.size
         let hop = size / 2
-        let fft = RealFFT(atLeast: size)
-        let window = hann(size).map { $0.squareRoot() }
+        let fft = voiceFFT
+        let window = voiceWindow
         var out = [Double](repeating: 0, count: left.count + size)
         var e = [Double](repeating: 0, count: size)
         var d = [Double](repeating: 0, count: size)
