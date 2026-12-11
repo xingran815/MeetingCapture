@@ -55,7 +55,19 @@ So a hidden app is napped to about half speed, and the hold brings it back to wi
 - [x] Peak memory during echo removal is measured for 1, 4 and 8 workers and the cap is chosen from it. **Table above; cap 8 (D-119).**
 - [ ] 👤 A job started in the app and left in the background takes about as long as the same job in the foreground. Seen by hand; the hold is released when the job ends, fails or is cancelled (test).
 - [x] The echo figures on `scripts/aec-bench` don't change. **22 of 22 outputs byte-identical.**
-- [ ] `scripts/check.sh --full` passes; verifier and deep review (concurrent code) before the push.
+- [x] `scripts/check.sh --full` passes; verifier and deep review (concurrent code) before the push. **Passed on `99aee82` in 683 s; verifier no failures; deep review approve, lows above.**
+
+## Reviews
+| Review | Result | Became |
+|---|---|---|
+| Diff reduction (`simplify`: reuse, simplification, efficiency, altitude) | Test helpers shared, a shadowed name renamed. Skipped as wider than a reduction: pipelining batches so fits overlap the apply loop, one reader per worker, reusing `x`'s spectrum across refits, the hold inside `MeetingProcessor` or around model downloads, reusing the suppressor's read buffer | follow-ups |
+| Verifier (Sonnet) | No failures; items 1, 2, 3 and 5 pass, the 👤 check and the final `--full` open at the time | — |
+| Deep review (Opus) | Approve; no must-fix or should-fix. Ordering, races, deadlock, the hold and data safety checked | — |
+| Low 1: the worker tests compare the new code with itself | `fitBatch` against a plain one-window loop | `testFitBatchMatchesOneWindowAtATimeForEveryBatchSize_M12DeepReviewLow1` |
+| Low 2: `voiceEstimate` made and freed an FFT setup per call on eight threads, which vDSP doesn't document as safe | One shared setup; the 30-minute part is still byte-identical | the byte-identical tests |
+| Low 3: eight workers while the next call records | Not measured; capture threads run at higher priority and the mic FIFO only drops after a 1 s stall | unsure, below |
+| Low 5: the lab worker count had no upper limit | Held to 1…64 | — |
+| Low 6: a future cancellation check in the fits would be caught as "echo removal failed" | Advice only; echo doesn't check for cancellation, before or after M12 | — |
 
 ## Not in this milestone
 - Changing the model or any transcription setting.
@@ -64,3 +76,4 @@ So a hidden app is napped to about half speed, and the hold brings it back to wi
 ## Unsure
 - The cap is chosen on one machine. A Mac with fewer performance cores gains less from each worker, and one with more cores is held at 8.
 - The worker count doesn't follow memory pressure; 8 workers add about 140 MB over one.
+- A job's echo pass during a new recording takes up to eight cores; no capture drop was seen or measured (deep review low 3).
